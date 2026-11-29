@@ -14,6 +14,7 @@ const pendingServices: Services = {
     onRoomUpdated: () => () => {},
     onMatchStarted: () => () => {},
   } as unknown as Services['room'],
+  match: {} as Services['match'],
   connect: () => Promise.resolve(false),
 };
 

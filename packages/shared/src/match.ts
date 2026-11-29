@@ -1,8 +1,9 @@
 import type { Piece, Square } from './board';
-import type { Side } from './constants';
-import type { ActorType, MatchStatus } from './domain';
+import type { GameMode, Side, TimeControl } from './constants';
+import type { ActorType, EndReason, MatchStatus } from './domain';
 import type { ApiError, ErrorCode } from './errors';
 import type { RequestEnvelope } from './events';
+import type { MatchPlayer } from './room';
 
 export const CHECK_STATES = ['NONE', 'CHECK', 'CHECKMATE', 'STALEMATE'] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
@@ -15,6 +16,10 @@ export interface ClockState {
 export interface LastMove {
   from: Square;
   to: Square;
+}
+
+export interface JoinMatchRequest extends RequestEnvelope {
+  matchId: string;
 }
 
 export interface SubmitMoveRequest extends RequestEnvelope {
@@ -42,21 +47,41 @@ export interface MoveAcceptedPayload {
   checkState: CheckState;
   fen: string;
   stateHash: string;
+  /** Both clocks at `committedAt`, the increment already added to the mover. */
   clocks: ClockState;
   committedAt: string;
 }
 
 export interface MatchSnapshot {
   matchId: string;
+  mode: GameMode;
   version: number;
   status: MatchStatus;
+  timeControl: TimeControl;
+  players: Record<Side, MatchPlayer>;
   turn: Side;
   fen: string;
   stateHash: string;
   checkState: CheckState;
   lastMove: LastMove | null;
+  /** Both clocks at `serverTime`: the side to move has already been charged for its thinking time. */
   clocks: ClockState;
   serverTime: string;
+  /** Null while the match is in progress; winner is null on a draw. */
+  result: MatchResult | null;
+}
+
+export interface MatchResult {
+  winner: Side | null;
+  endReason: EndReason;
+}
+
+/** Sent to both seats once the result is committed (UC-13), exactly once per match. */
+export interface GameEndedPayload extends MatchResult {
+  matchId: string;
+  version: number;
+  clocks: ClockState;
+  endedAt: string;
 }
 
 // ---- Rejection --------------------------------------------------------------------------
@@ -80,7 +105,10 @@ export interface MoveRejectedError extends ApiError {
   details: MoveRejectedDetails;
 }
 
-export function isMoveRejection(error: ApiError): error is MoveRejectedError {
+/** Takes any `{ code, details }` so client-side errors (TIMEOUT, NETWORK_ERROR) can be checked too. */
+export function isMoveRejection(
+  error: Pick<ApiError, 'message' | 'details'> & { code: string },
+): error is MoveRejectedError {
   return (
     (MOVE_REJECTION_CODES as readonly string[]).includes(error.code) &&
     typeof error.details?.snapshot === 'object' &&

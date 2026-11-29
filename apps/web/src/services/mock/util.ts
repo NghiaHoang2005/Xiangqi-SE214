@@ -59,3 +59,22 @@ export function writeJson(storage: KeyValueStorage, key: string, value: unknown)
     // Storage full or blocked: the mock just forgets.
   }
 }
+
+/**
+ * Read-modify-write of one JSON table in shared storage. Web Locks serialise it across tabs;
+ * if `fn` throws, nothing is written.
+ */
+export async function withStoredTable<Table extends object, T>(
+  storage: KeyValueStorage,
+  key: string,
+  fn: (table: Table) => T,
+): Promise<T> {
+  const run = () => {
+    const table = readJson<Table>(storage, key) ?? ({} as Table);
+    const result = fn(table);
+    writeJson(storage, key, table);
+    return result;
+  };
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  return locks ? locks.request(key, run) : run();
+}

@@ -7,7 +7,9 @@ import {
   SIDE_PREFERENCES,
   SIDES,
   TIME_CONTROL_PRESETS,
+  type GameEndedPayload,
   type MatchStartedPayload,
+  type MoveAcceptedPayload,
   type RoomView,
   type SeatView,
   type Side,
@@ -20,10 +22,10 @@ import {
   fail,
   randomBase64Url,
   randomJoinCode,
-  readJson,
-  writeJson,
+  withStoredTable,
   type KeyValueStorage,
 } from './util';
+import { storeStartedMatch } from './match';
 
 export const MOCK_ROOMS_KEY = 'xq.mock.rooms';
 
@@ -40,7 +42,9 @@ export interface StoredRoom extends Omit<RoomView, 'yourSide' | 'expiresAt'> {
 
 export type MockEvent =
   | { type: 'RoomUpdated'; room: StoredRoom }
-  | { type: 'MatchStarted'; payload: MatchStartedPayload };
+  | { type: 'MatchStarted'; payload: MatchStartedPayload }
+  | { type: 'MoveAccepted'; payload: MoveAcceptedPayload }
+  | { type: 'GameEnded'; payload: GameEndedPayload };
 
 type RoomTable = Record<string, StoredRoom>;
 
@@ -53,17 +57,9 @@ export function createMockRoomService(opts: {
 }): RoomService {
   const now = opts.now ?? Date.now;
 
-  // Web Locks serialise this across tabs, so two concurrent joins cannot both take the last seat.
-  async function withRooms<T>(fn: (rooms: RoomTable) => T): Promise<T> {
-    const run = () => {
-      const rooms = readJson<RoomTable>(opts.storage, MOCK_ROOMS_KEY) ?? {};
-      const result = fn(rooms);
-      writeJson(opts.storage, MOCK_ROOMS_KEY, rooms);
-      return result;
-    };
-    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    return locks ? locks.request(MOCK_ROOMS_KEY, run) : run();
-  }
+  // The lock keeps two concurrent joins from both taking the last seat.
+  const withRooms = <T>(fn: (rooms: RoomTable) => T) =>
+    withStoredTable<RoomTable, T>(opts.storage, MOCK_ROOMS_KEY, fn);
 
   function requireGuest(): StoredSession {
     const guest = opts.currentGuest();
@@ -108,6 +104,7 @@ export function createMockRoomService(opts: {
       turn: 'RED',
       fen: INITIAL_FEN,
       clocks: { redMs: ms, blackMs: ms },
+      startedAt: new Date(now()).toISOString(),
       players: { RED: player('RED'), BLACK: player('BLACK') },
     };
   }
@@ -209,6 +206,7 @@ export function createMockRoomService(opts: {
       });
 
       if (started) {
+        await storeStartedMatch(opts.storage, started);
         opts.bus.publish({ type: 'RoomUpdated', room });
         opts.bus.publish({ type: 'MatchStarted', payload: started });
       }

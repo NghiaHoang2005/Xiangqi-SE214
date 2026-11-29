@@ -1,8 +1,12 @@
 import type {
   CreateRoomRequest,
+  GameEndedPayload,
   GuestSessionView,
+  MatchSnapshot,
   MatchStartedPayload,
+  MoveAcceptedPayload,
   RoomView,
+  SubmitMoveRequest,
 } from '@xiangqi/shared';
 
 // Every method rejects with ApiRequestError on failure, never a bare Error.
@@ -32,10 +36,20 @@ export interface RoomService {
   onMatchStarted(roomId: string, listener: (event: MatchStartedPayload) => void): () => void;
 }
 
+export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
+
+export interface MatchService {
+  joinMatch(matchId: string): Promise<MatchSnapshot>;
+  submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
+  onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
+  onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
+}
+
 export interface Services {
   readonly kind: 'mock' | 'real';
   session: SessionService;
   room: RoomService;
+  match: MatchService;
   /**
    * Call only after the guest session exists: the socket handshake needs its cookie.
    * Resolves true once connected, false on timeout.

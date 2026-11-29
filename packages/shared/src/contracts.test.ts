@@ -67,8 +67,11 @@ describe('event names', () => {
 describe('isMoveRejection', () => {
   const snapshot: MatchSnapshot = {
     matchId: 'm',
+    mode: 'PVP',
     version: 3,
     status: 'IN_PROGRESS',
+    timeControl: { initialMinutes: 10, incrementSeconds: 5 },
+    players: { RED: { guestId: 'r', nickname: null }, BLACK: { guestId: 'b', nickname: null } },
     turn: 'BLACK',
     fen: 'fen',
     stateHash: 'hash',
@@ -76,6 +79,7 @@ describe('isMoveRejection', () => {
     lastMove: null,
     clocks: { redMs: 1, blackMs: 2 },
     serverTime: '2026-11-28T00:00:00.000Z',
+    result: null,
   };
 
   it('accepts a rejection code that carries a snapshot', () => {

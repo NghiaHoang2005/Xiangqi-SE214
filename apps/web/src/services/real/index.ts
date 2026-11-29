@@ -11,7 +11,7 @@ import {
 import { apiRequest } from '../../lib/api';
 import { ApiRequestError } from '../../lib/errors';
 import { connectSocket, emitWithAck, getSocket } from '../../lib/socket';
-import type { GuestSession, RoomService, Services, SessionService } from '../types';
+import type { GuestSession, MatchService, RoomService, Services, SessionService } from '../types';
 
 type ContractEvent = keyof ClientEventContracts;
 
@@ -27,18 +27,21 @@ async function request<E extends ContractEvent>(
   throw new ApiRequestError(ack.error);
 }
 
-type RoomEvent = {
-  [E in keyof ServerEventPayloads]: ServerEventPayloads[E] extends { roomId: string } ? E : never;
+type ScopeKey = 'roomId' | 'matchId';
+
+type EventScopedBy<K extends ScopeKey> = {
+  [E in keyof ServerEventPayloads]: ServerEventPayloads[E] extends Record<K, string> ? E : never;
 }[keyof ServerEventPayloads];
 
-function onRoomEvent<E extends RoomEvent>(
+function onScopedEvent<K extends ScopeKey, E extends EventScopedBy<K>>(
+  key: K,
   event: E,
-  roomId: string,
+  id: string,
   listener: (payload: ServerEventPayloads[E]) => void,
 ): () => void {
   const socket = getSocket();
   const handler = (payload: ServerEventPayloads[E]) => {
-    if (payload.roomId === roomId) listener(payload);
+    if ((payload as Record<K, string>)[key] === id) listener(payload);
   };
   socket.on(event as string, handler);
   return () => {
@@ -70,10 +73,21 @@ const room: RoomService = {
       'joinCode' in target ? { joinCode: normalizeJoinCode(target.joinCode) } : target,
     ),
   closeRoom: (roomId) => request(ClientEvent.CloseRoom, { roomId }),
-  onRoomUpdated: (roomId, listener) => onRoomEvent(ServerEvent.RoomUpdated, roomId, listener),
-  onMatchStarted: (roomId, listener) => onRoomEvent(ServerEvent.MatchStarted, roomId, listener),
+  onRoomUpdated: (roomId, listener) =>
+    onScopedEvent('roomId', ServerEvent.RoomUpdated, roomId, listener),
+  onMatchStarted: (roomId, listener) =>
+    onScopedEvent('roomId', ServerEvent.MatchStarted, roomId, listener),
+};
+
+const match: MatchService = {
+  joinMatch: (matchId) => request(ClientEvent.JoinMatch, { matchId }),
+  submitMove: (input) => request(ClientEvent.SubmitMove, input),
+  onMoveAccepted: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.MoveAccepted, matchId, listener),
+  onGameEnded: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.GameEnded, matchId, listener),
 };
 
 export function createRealServices(): Services {
-  return { kind: 'real', session, room, connect: connectSocket };
+  return { kind: 'real', session, room, match, connect: connectSocket };
 }
