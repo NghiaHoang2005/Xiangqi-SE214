@@ -108,5 +108,6 @@ export interface MatchStartedPayload {
   /** Board + turn in the FEN format of @xiangqi/rules (toFen / parseFen). */
   fen: string;
   clocks: { redMs: number; blackMs: number };
+  startedAt: string;
   players: Record<Side, MatchPlayer>;
 }

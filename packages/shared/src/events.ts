@@ -7,6 +7,7 @@ export const ClientEvent = {
   JoinRoom: 'JoinRoom',
   CloseRoom: 'CloseRoom',
   CreateAIMatch: 'CreateAIMatch',
+  JoinMatch: 'JoinMatch',
   SubmitMove: 'SubmitMove',
   DrawOffer: 'DrawOffer',
   DrawResponse: 'DrawResponse',
@@ -19,6 +20,7 @@ export const ServerEvent = {
   RoomUpdated: 'RoomUpdated',
   MatchStarted: 'MatchStarted',
   MoveAccepted: 'MoveAccepted',
+  /** Not emitted: a rejected move is the failed SubmitMove Ack (docs/api-contract.md §6). */
   MoveRejected: 'MoveRejected',
   AIThinking: 'AIThinking',
   AIError: 'AIError',
@@ -39,6 +41,10 @@ export interface ClientEventContracts {
   CreateRoom: { request: import('./room').CreateRoomRequest; ack: import('./room').RoomView };
   JoinRoom: { request: import('./room').JoinRoomRequest; ack: import('./room').RoomView };
   CloseRoom: { request: import('./room').CloseRoomRequest; ack: import('./room').RoomView };
+  JoinMatch: {
+    request: import('./match').JoinMatchRequest;
+    ack: import('./match').MatchSnapshot;
+  };
   SubmitMove: {
     request: import('./match').SubmitMoveRequest;
     ack: import('./match').MoveAcceptedPayload;
@@ -50,6 +56,7 @@ export interface ServerEventPayloads {
   RoomUpdated: import('./room').RoomUpdatedPayload;
   MatchStarted: import('./room').MatchStartedPayload;
   MoveAccepted: import('./match').MoveAcceptedPayload;
+  GameEnded: import('./match').GameEndedPayload;
 }
 
 /** Socket.IO acknowledgement returned by every client → server event handler. */

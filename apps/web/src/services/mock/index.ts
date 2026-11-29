@@ -1,11 +1,13 @@
 import { useConnectionStore } from '../../stores/connection';
 import type { Services } from '../types';
 import { createBroadcastBus, type MockBus } from './bus';
+import { createMockMatchService } from './match';
 import { createMockRoomService, type MockEvent } from './room';
 import { createMockSessionService } from './session';
 import { createMemoryStorage, type KeyValueStorage } from './util';
 
 export { createMemoryBus } from './bus';
+export { MOCK_REJECT_NEXT_MOVE_KEY } from './match';
 export { MOCK_ERROR_CODES, type MockEvent } from './room';
 export { createMemoryStorage } from './util';
 
@@ -33,17 +35,18 @@ export function createMockServices(opts: MockOptions = {}): Services {
     latencyMs,
     now: opts.now,
   });
-  const room = createMockRoomService({
+  const shared = {
     storage: opts.sharedStorage ?? browserStorage(() => window.localStorage),
     bus: opts.bus ?? createBroadcastBus<MockEvent>('xq.mock.events'),
     currentGuest: session.current,
     latencyMs,
     now: opts.now,
-  });
+  };
   return {
     kind: 'mock',
     session,
-    room,
+    room: createMockRoomService(shared),
+    match: createMockMatchService(shared),
     connect: () => {
       useConnectionStore.getState().setStatus('connected');
       return Promise.resolve(true);

@@ -1,9 +1,12 @@
 import { INITIAL_FEN } from '@xiangqi/rules';
 import {
+  isMoveRejection,
   isValidJoinCode,
   ROOM_IDLE_TTL_MS,
   TIME_CONTROL_PRESETS,
+  type GameEndedPayload,
   type MatchStartedPayload,
+  type MoveAcceptedPayload,
   type RoomView,
   type TimeControl,
 } from '@xiangqi/shared';
@@ -15,6 +18,7 @@ import {
   createMemoryStorage,
   createMockServices,
   MOCK_ERROR_CODES,
+  MOCK_REJECT_NEXT_MOVE_KEY,
   type MockEvent,
 } from '.';
 import { MOCK_SESSION_IDLE_MS } from './session';
@@ -26,6 +30,7 @@ function createWorld() {
   const shared = createMemoryStorage();
   const bus = createMemoryBus<MockEvent>();
   return {
+    shared,
     now: () => time,
     advance: (ms: number) => (time += ms),
     tab(): Services {
@@ -38,6 +43,16 @@ function createWorld() {
       });
     },
   };
+}
+
+async function rejection(p: Promise<unknown>): Promise<ApiRequestError> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof ApiRequestError) return err;
+    throw err;
+  }
+  throw new Error('expected a rejection');
 }
 
 async function errorCode(p: Promise<unknown>): Promise<string> {
@@ -201,5 +216,156 @@ describe('mock rooms', () => {
     const { host, guest } = await hostAndGuest();
     const room = await host.room.createRoom({ timeControl: CLOCK, preferredSide: 'RED' });
     expect(await errorCode(guest.room.closeRoom(room.roomId))).toBe('ACCESS_DENIED');
+  });
+});
+
+describe('mock match', () => {
+  const RED_PAWN = { file: 0, rank: 3 };
+  const BLACK_PAWN = { file: 0, rank: 6 };
+  const ahead = (sq: { file: number; rank: number }, by: number) => ({ ...sq, rank: sq.rank + by });
+
+  async function startedMatch() {
+    const world = createWorld();
+    const red = world.tab();
+    const black = world.tab();
+    await red.session.bootstrap();
+    await black.session.bootstrap();
+    const room = await red.room.createRoom({ timeControl: CLOCK, preferredSide: 'RED' });
+    const { matchId } = await black.room.joinRoom({ roomId: room.roomId });
+    return { world, red, black, matchId: matchId! };
+  }
+
+  it('returns the starting snapshot to the players only', async () => {
+    const { world, red, matchId } = await startedMatch();
+    const snapshot = await red.match.joinMatch(matchId);
+    expect(snapshot).toMatchObject({
+      matchId,
+      version: 0,
+      status: 'IN_PROGRESS',
+      turn: 'RED',
+      fen: INITIAL_FEN,
+      checkState: 'NONE',
+      lastMove: null,
+      clocks: { redMs: 600_000, blackMs: 600_000 },
+      result: null,
+    });
+
+    const outsider = world.tab();
+    await outsider.session.bootstrap();
+    expect(await errorCode(outsider.match.joinMatch(matchId))).toBe('ACCESS_DENIED');
+    expect(await errorCode(red.match.joinMatch(crypto.randomUUID()))).toBe('NOT_FOUND');
+  });
+
+  it('commits a move, broadcasts it to both seats and charges the clock', async () => {
+    const { world, red, black, matchId } = await startedMatch();
+    const seen: MoveAcceptedPayload[] = [];
+    black.match.onMoveAccepted(matchId, (m) => seen.push(m));
+    world.advance(3_000);
+
+    const ack = await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    });
+    expect(ack).toMatchObject({ ply: 1, version: 1, side: 'RED', turn: 'BLACK', capture: null });
+    expect(ack.clocks).toEqual({ redMs: 600_000 - 3_000 + 5_000, blackMs: 600_000 });
+    expect(seen).toEqual([ack]);
+
+    world.advance(1_000);
+    expect((await black.match.joinMatch(matchId)).clocks.blackMs).toBe(599_000);
+  });
+
+  it('answers a resent moveId with the first Ack and broadcasts nothing (UC-06 E3)', async () => {
+    const { red, matchId } = await startedMatch();
+    const move = {
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    };
+    const first = await red.match.submitMove(move);
+    const seen: MoveAcceptedPayload[] = [];
+    red.match.onMoveAccepted(matchId, (m) => seen.push(m));
+
+    expect(await red.match.submitMove(move)).toEqual(first);
+    expect(seen).toEqual([]);
+    const reused = await rejection(red.match.submitMove({ ...move, to: ahead(RED_PAWN, 2) }));
+    expect(reused.error).toMatchObject({ code: 'VALIDATION_FAILED', details: { field: 'moveId' } });
+  });
+
+  it.each([
+    ['NOT_YOUR_TURN', 'black', 0, BLACK_PAWN, ahead(BLACK_PAWN, -1)],
+    ['STALE_STATE', 'red', 7, RED_PAWN, ahead(RED_PAWN, 1)],
+    ['MOVE_ILLEGAL', 'red', 0, RED_PAWN, ahead(RED_PAWN, 2)],
+  ] as const)(
+    'rejects %s with the authoritative snapshot',
+    async (code, who, version, from, to) => {
+      const match = await startedMatch();
+      const moveId = crypto.randomUUID();
+      const { error } = await rejection(
+        match[who].match.submitMove({ matchId: match.matchId, moveId, version, from, to }),
+      );
+      expect(error.code).toBe(code);
+      expect(isMoveRejection(error)).toBe(true);
+      expect(error.details).toMatchObject({ moveId, snapshot: { version: 0, fen: INITIAL_FEN } });
+    },
+  );
+
+  it('refuses a square off the board as VALIDATION_FAILED', async () => {
+    const { red, matchId } = await startedMatch();
+    const move = {
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: { file: 9, rank: 0 },
+    };
+    const { error } = await rejection(red.match.submitMove(move));
+    expect(error).toMatchObject({ code: 'VALIDATION_FAILED', details: { field: 'to' } });
+    expect(isMoveRejection(error)).toBe(false);
+  });
+
+  it('rejects the next move with the code stored under the fault key, once', async () => {
+    const { world, red, matchId } = await startedMatch();
+    world.shared.setItem(MOCK_REJECT_NEXT_MOVE_KEY, 'STALE_STATE');
+    const move = { matchId, version: 0, from: RED_PAWN, to: ahead(RED_PAWN, 1) };
+    expect(await errorCode(red.match.submitMove({ ...move, moveId: crypto.randomUUID() }))).toBe(
+      'STALE_STATE',
+    );
+    expect((await red.match.submitMove({ ...move, moveId: crypto.randomUUID() })).version).toBe(1);
+  });
+
+  it('ends the match on timeout when the late move arrives (FR-18, BR-14)', async () => {
+    const { world, red, black, matchId } = await startedMatch();
+    const ended: GameEndedPayload[] = [];
+    black.match.onGameEnded(matchId, (e) => ended.push(e));
+    world.advance(600_000);
+
+    const { error } = await rejection(
+      red.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 0,
+        from: RED_PAWN,
+        to: ahead(RED_PAWN, 1),
+      }),
+    );
+    expect(error.code).toBe('GAME_FINISHED');
+    expect(error.details?.snapshot).toMatchObject({
+      status: 'FINISHED',
+      version: 1,
+      result: { winner: 'BLACK', endReason: 'TIMEOUT' },
+    });
+    expect(ended).toEqual([
+      expect.objectContaining({
+        version: 1,
+        winner: 'BLACK',
+        endReason: 'TIMEOUT',
+        clocks: { redMs: 0, blackMs: 600_000 },
+      }),
+    ]);
   });
 });

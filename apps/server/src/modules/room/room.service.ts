@@ -330,6 +330,7 @@ export class RoomService {
         timeControl,
         fen: toFen(position),
         clocks,
+        startedAt: now.toISOString(),
         players: {
           RED: { guestId: red.guestId, nickname: red.nickname },
           BLACK: { guestId: black.guestId, nickname: black.nickname },

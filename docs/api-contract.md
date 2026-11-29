@@ -1,7 +1,7 @@
 # API contract: guest session, rooms, match start, moves
 
-Covers US-11 (SCRUM-72), US-13 (SCRUM-74), US-14 (SCRUM-75) and the moves of US-20..22
-(SCRUM-81..83).
+Covers US-11 (SCRUM-72), US-13 (SCRUM-74), US-14 (SCRUM-75), the moves of US-20..22
+(SCRUM-81..83) and the match end of US-17 / US-23 (SCRUM-78, SCRUM-84).
 The types live in `packages/shared` (`guest-session.ts`, `room.ts`, `match.ts`, `events.ts`, `errors.ts`);
 this page explains them. **If this page and the types disagree, the types win**: change the
 types first, then this page.
@@ -88,11 +88,30 @@ otherwise). Later `JoinRoom` calls get `ROOM_EXPIRED` (UC-03 A1). Emits `RoomUpd
 separately rather than broadcasting one object.
 
 `MatchStartedPayload` contains `matchId`, `version`, `turn: 'RED'`, `fen` (`toFen` from
-`@xiangqi/rules`), `clocks`, and `players.RED` and `players.BLACK` (`{ guestId, nickname }`).
+`@xiangqi/rules`), `clocks`, `startedAt` (Red's clock runs from this instant), and
+`players.RED` and `players.BLACK` (`{ guestId, nickname }`).
 The client finds its side by comparing its `guestId` with `players`, uses it for the board
 orientation, then navigates to `/match/:matchId`.
 
-## 6. Moves (US-20..22) — socket `SubmitMove`
+## 6. Match (US-20..23) — socket `JoinMatch`, `SubmitMove`
+
+### Subscribing — `JoinMatch`
+
+Request `JoinMatchRequest = { matchId }` → Ack `MatchSnapshot`. Not in SRS 9.3: it is how a
+socket gets the match events and the state after a reload.
+
+- The server joins the socket to the Socket.IO room `match:<matchId>`. A socket that never sent
+  `JoinMatch` gets no `MoveAccepted` / `GameEnded`.
+- Socket.IO forgets room membership on reconnect, so the client sends `JoinMatch` on opening
+  `/match/:matchId` **and after every reconnect**, then replaces its state with the snapshot.
+- Errors: `NOT_FOUND` (unknown or malformed `matchId`), `ACCESS_DENIED` (no seat in the match).
+- Also works on a finished match: `status: 'FINISHED'` and `result` set.
+
+`MatchSnapshot`: `matchId, mode, version, status, timeControl, players, turn, fen, stateHash,
+checkState, lastMove, clocks, serverTime, result`. `result` is `{ winner, endReason }`, null while
+in progress. The client finds its side by comparing its `guestId` with `players`.
+
+### Moving — `SubmitMove`
 
 Request `SubmitMoveRequest = { matchId, moveId, version, from, to }` → Ack `MoveAcceptedPayload`.
 
@@ -111,7 +130,8 @@ gap (`version > current + 1`) is still safe to apply: `fen` is the whole board.
 `MoveAcceptedPayload`: `matchId, moveId, ply, version, actorType, side, from, to, capture,
 turn, checkState, fen, stateHash, clocks { redMs, blackMs }, committedAt`.
 `checkState` is `NONE | CHECK | CHECKMATE | STALEMATE` for the side to move; a game-ending
-move is followed by `GameEnded`. Clients check `stateHash` against `stateHash(parseFen(fen))`
+move is followed by `GameEnded`. `ply` counts moves; `version` counts every committed change
+(a timeout also bumps it), so never derive one from the other. Clients check `stateHash` against `stateHash(parseFen(fen))`
 to prove both boards converged (NFR-06).
 
 ### Rejection
@@ -129,8 +149,37 @@ separate `MoveRejected` event is emitted:
 | `ACCESS_DENIED` / `NOT_FOUND` | Sender has no seat / unknown match                           | none (no state leaks)  |
 
 `isMoveRejection(error)` tells the two groups apart. `snapshot` is a `MatchSnapshot`
-(`matchId, version, status, turn, fen, stateHash, checkState, lastMove, clocks, serverTime`);
-the client replaces its board with it, drops the pending move and keeps its move history (FR-12).
+(see above); the client replaces its board with it, drops the pending move and keeps its move
+history (FR-12). `ServerEvent.MoveRejected` stays in the event list only because SRS 9.3 names it.
+
+### Clocks
+
+`clocks` is always "remaining time at a reference instant": `committedAt` in `MoveAccepted`
+(the mover's increment already added), `serverTime` in `MatchSnapshot`, `startedAt` in
+`MatchStarted`. Only the side to move is running:
+
+```
+remaining(turn) = clocks[turn] - (Date.now() + offset - reference)
+offset          = Date.parse(snapshot.serverTime) - Date.now()   // taken at JoinMatch
+```
+
+The client only displays this; the server decides the timeout (FR-13, BR-14).
+
+### Match end — `GameEnded`
+
+Emitted to `match:<matchId>` once the result is committed, exactly once per match (UC-13).
+
+`GameEndedPayload`: `matchId, version, winner, endReason, clocks, endedAt`. `winner` is null on a
+draw. Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13); a timeout
+loses for the side whose clock reached 0 (BR-14). A move that arrives after the deadline is
+answered `GAME_FINISHED` with the finished snapshot and triggers `GameEnded` (FR-18).
+
+### Mock backend
+
+`pnpm --filter @xiangqi/web dev:mock` plays both seats in two tabs. To try the rollback UI, run
+`localStorage.setItem('xq.mock.rejectNextMove', 'STALE_STATE')` (any `MOVE_REJECTION_CODES`
+value) in the console: the next `SubmitMove` is refused with that code. The mock checks the
+timeout only when a move or `JoinMatch` arrives.
 
 ## Flow
 
