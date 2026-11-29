@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { createInitialPosition, type Board } from '@xiangqi/rules';
+import { createInitialPosition, type Position } from '@xiangqi/rules';
 import type { ConnectionState, Side, Square, TimeControl } from '@xiangqi/shared';
 import {
   getLegalMovesForSelection,
   resolvePieceSelection,
   XiangqiBoard,
 } from '../components/board';
+import { isSideToMoveInCheck, otherSide, tryLocalMove } from '../match/clientRules';
 import { Button } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
@@ -23,7 +24,6 @@ interface MatchView {
   /** The side of the guest looking at this screen; decides "you" vs "opponent". */
   mySide: Side;
   timeControl: TimeControl;
-  turn: Side;
   seats: Record<Side, SeatView>;
   moveCount: number;
 }
@@ -45,13 +45,10 @@ function previewMatch(): MatchView {
   return {
     mySide: 'RED',
     timeControl,
-    turn: 'RED',
     seats: { RED: seat('RED', 'Bạn'), BLACK: seat('BLACK', 'Kỳ thủ Đen') },
     moveCount: 0,
   };
 }
-
-const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
 
 function formatClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
@@ -73,10 +70,13 @@ function timeControlText({ initialMinutes, incrementSeconds }: TimeControl): str
 export function MatchPage() {
   const { matchId = '' } = useParams();
   const [match] = useState(previewMatch);
-  const [board] = useState<Board>(() => createInitialPosition().board);
+  const [position, setPosition] = useState<Position>(createInitialPosition);
+  const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
+  const [moveCount, setMoveCount] = useState(match.moveCount);
   const [bottomSide, setBottomSide] = useState<Side>(match.mySide);
-  const [currentTurn, setCurrentTurn] = useState<Side>(match.turn);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const { board, turn: currentTurn } = position;
+  const inCheck = useMemo(() => isSideToMoveInCheck(position), [position]);
 
   const effectiveSelectedSquare = currentTurn === match.mySide ? selectedSquare : null;
 
@@ -91,7 +91,18 @@ export function MatchPage() {
     [board, currentTurn, match.mySide, effectiveSelectedSquare],
   );
 
+  // Until SubmitMove is wired (US-20), the move is only applied locally and captures are not tracked.
   const handleSquareClick = (sq: Square) => {
+    const move = effectiveSelectedSquare
+      ? tryLocalMove(position, match.mySide, effectiveSelectedSquare, sq)
+      : null;
+    if (move) {
+      setPosition(move.position);
+      setLastMove({ from: move.from, to: move.to });
+      setMoveCount((n) => n + 1);
+      setSelectedSquare(null);
+      return;
+    }
     setSelectedSquare((prev) =>
       resolvePieceSelection({
         board,
@@ -140,6 +151,7 @@ export function MatchPage() {
             turn={currentTurn}
             selectedSquare={effectiveSelectedSquare}
             legalMoves={legalMoves}
+            lastMove={lastMove}
             onSquareClick={handleSquareClick}
           />
           {renderSeat(bottomSide)}
@@ -156,12 +168,18 @@ export function MatchPage() {
               <span>
                 Lượt hiện tại: <strong>{currentTurn === 'RED' ? 'Phe Đỏ' : 'Phe Đen'}</strong>
               </span>
+              <span role="status" aria-live="polite">
+                {inCheck && (
+                  <strong>{currentTurn === 'RED' ? 'Phe Đỏ' : 'Phe Đen'} đang bị chiếu</strong>
+                )}
+              </span>
               {import.meta.env.DEV && (
                 <button
                   type="button"
                   className="match-demo-turn-btn"
                   onClick={() => {
-                    setCurrentTurn(otherSide);
+                    setPosition((p) => ({ ...p, turn: otherSide(p.turn) }));
+                    setLastMove(null);
                     setSelectedSquare(null);
                   }}
                 >
@@ -174,11 +192,9 @@ export function MatchPage() {
           <section className="match-side-card">
             <div className="match-side-head">
               <h2 className="match-side-title">Biên Bản Ván Đấu</h2>
-              <span className="match-side-tag">{match.moveCount} nước đi</span>
+              <span className="match-side-tag">{moveCount} nước đi</span>
             </div>
-            {match.moveCount === 0 && (
-              <p className="muted match-side-empty">Chưa có nước đi nào.</p>
-            )}
+            {moveCount === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
 
           {/* Draw offer and resign arrive with US-21/US-22; disabled until then. */}
