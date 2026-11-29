@@ -170,7 +170,8 @@ The client only displays this; the server decides the timeout (FR-13, BR-14).
 Emitted to `match:<matchId>` once the result is committed, exactly once per match (UC-13).
 
 `GameEndedPayload`: `matchId, version, winner, endReason, clocks, endedAt`. `winner` is null on a
-draw. Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13); a timeout
+draw. `version` is the version of the move that ended the match (checkmate, stalemate: the
+result is committed with that move), or a new version of its own for a timeout. Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13); a timeout
 loses for the side whose clock reached 0 (BR-14). A move that arrives after the deadline is
 answered `GAME_FINISHED` with the finished snapshot and triggers `GameEnded` (FR-18).
 

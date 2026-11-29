@@ -21,6 +21,7 @@ import {
   MOCK_REJECT_NEXT_MOVE_KEY,
   type MockEvent,
 } from '.';
+import { MOCK_MATCHES_KEY, type StoredMatch } from './match';
 import { MOCK_SESSION_IDLE_MS } from './session';
 
 const CLOCK: TimeControl = { initialMinutes: 10, incrementSeconds: 5 };
@@ -337,6 +338,60 @@ describe('mock match', () => {
     );
     expect((await red.match.submitMove({ ...move, moveId: crypto.randomUUID() })).version).toBe(1);
   });
+
+  /** Replaces the stored board, so a test can start a few plies before the end. */
+  function seedFen(world: ReturnType<typeof createWorld>, matchId: string, fen: string) {
+    const matches = JSON.parse(world.shared.getItem(MOCK_MATCHES_KEY)!) as Record<
+      string,
+      StoredMatch
+    >;
+    matches[matchId]!.fen = fen;
+    world.shared.setItem(MOCK_MATCHES_KEY, JSON.stringify(matches));
+  }
+
+  it.each([
+    // Red chariot a7→a9 checks along rank 9; the chariot on rank 8 covers the only way out.
+    ['CHECKMATE', '4k4/8R/R8/9/9/9/9/9/9/3K5 w', { file: 0, rank: 7 }, { file: 0, rank: 9 }],
+    // Chariot i7→i8 shuts rank 8; file 3 (flying general) and file 5 are covered, no check.
+    ['STALEMATE', '4k4/9/8R/9/9/9/9/9/5R3/3K5 w', { file: 8, rank: 7 }, { file: 8, rank: 8 }],
+  ] as const)(
+    'ends the match on %s in the version of the final move (BR-12, BR-13)',
+    async (endReason, fen, from, to) => {
+      const { world, red, black, matchId } = await startedMatch();
+      seedFen(world, matchId, fen);
+      const ended: GameEndedPayload[] = [];
+      black.match.onGameEnded(matchId, (e) => ended.push(e));
+
+      const ack = await red.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 0,
+        from,
+        to,
+      });
+      expect(ack).toMatchObject({ version: 1, side: 'RED', turn: 'BLACK', checkState: endReason });
+      expect(ended).toEqual([
+        expect.objectContaining({ matchId, version: 1, winner: 'RED', endReason }),
+      ]);
+      expect(await black.match.joinMatch(matchId)).toMatchObject({
+        version: 1,
+        status: 'FINISHED',
+        checkState: endReason,
+        result: { winner: 'RED', endReason },
+      });
+      expect(
+        await errorCode(
+          black.match.submitMove({
+            matchId,
+            moveId: crypto.randomUUID(),
+            version: 1,
+            from: { file: 4, rank: 9 },
+            to: { file: 4, rank: 8 },
+          }),
+        ),
+      ).toBe('GAME_FINISHED');
+    },
+  );
 
   it('ends the match on timeout when the late move arrives (FR-18, BR-14)', async () => {
     const { world, red, black, matchId } = await startedMatch();

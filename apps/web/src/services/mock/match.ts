@@ -115,12 +115,15 @@ function checkStateFor(board: Board, side: Side): CheckState {
   return inCheck ? 'CHECKMATE' : 'STALEMATE';
 }
 
+/**
+ * Marks the match finished without touching `version`: like MatchRepository.commitMove, a move
+ * that ends the match is committed together with the result in one version.
+ */
 function finish(match: StoredMatch, result: MatchResult, clocks: ClockState, at: number): void {
   match.status = 'FINISHED';
   match.result = result;
   match.clocks = clocks;
   match.endedAt = at;
-  match.version += 1;
 }
 
 /** BR-14: the side whose clock reached 0 loses. Checked lazily, the mock has no scheduler. */
@@ -129,6 +132,8 @@ function finishIfFlagged(match: StoredMatch, at: number): boolean {
   const clocks = liveClocks(match, at);
   if (clocks[clockKey(match.turn)] > 0) return false;
   finish(match, { winner: otherSide(match.turn), endReason: 'TIMEOUT' }, clocks, at);
+  // A timeout is a change of its own, so it gets a version of its own.
+  match.version += 1;
   return true;
 }
 
