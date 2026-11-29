@@ -1,16 +1,14 @@
 import {
   generateLegalMoves,
+  getCheckState,
   getPiece,
-  isInCheck,
   parseFen,
   setPiece,
   stateHash,
   toFen,
-  type Board,
 } from '@xiangqi/rules';
 import {
   ErrorCode,
-  indexToSquare,
   isOnBoard,
   MOVE_REJECTION_CODES,
   type CheckState,
@@ -103,16 +101,6 @@ function liveClocks(match: StoredMatch, at: number): ClockState {
   if (match.status !== 'IN_PROGRESS') return { ...match.clocks };
   const key = clockKey(match.turn);
   return { ...match.clocks, [key]: Math.max(0, match.clocks[key] - (at - match.turnStartedAt)) };
-}
-
-function checkStateFor(board: Board, side: Side): CheckState {
-  const inCheck = isInCheck(board, side);
-  const canMove = board.some(
-    (piece, index) =>
-      piece?.side === side && generateLegalMoves(board, indexToSquare(index)).length > 0,
-  );
-  if (canMove) return inCheck ? 'CHECK' : 'NONE';
-  return inCheck ? 'CHECKMATE' : 'STALEMATE';
 }
 
 /**
@@ -258,7 +246,7 @@ export function createMockMatchService(opts: {
     const next = setPiece(setPiece(board, input.from, null), input.to, piece);
     const turn = otherSide(side);
     const position = { board: next, turn };
-    const checkState = checkStateFor(next, turn);
+    const checkState = getCheckState(next, turn);
     const clocks = liveClocks(match, at);
     clocks[clockKey(side)] += match.timeControl.incrementSeconds * 1000;
 
