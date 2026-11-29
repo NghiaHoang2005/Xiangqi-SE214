@@ -1,6 +1,5 @@
-import { getPiece, type Board } from '@xiangqi/rules';
+import { generateLegalMoves, getPiece, type Board, type Position } from '@xiangqi/rules';
 import type { Side, Square } from '@xiangqi/shared';
-import { legalMovesFor } from '../../match/clientRules';
 
 export function isSameSquare(a: Square | null | undefined, b: Square | null | undefined): boolean {
   if (!a || !b) return false;
@@ -37,6 +36,14 @@ export function resolvePieceSelection(params: {
   }
 
   return null;
+}
+
+/** Legal destinations for `mySide`'s piece on `from`; empty when it is not their turn or piece. */
+export function legalMovesFor(position: Position, mySide: Side, from: Square): Square[] {
+  if (position.turn !== mySide) return [];
+  const piece = getPiece(position.board, from);
+  if (!piece || piece.side !== mySide) return [];
+  return generateLegalMoves(position.board, from);
 }
 
 /** Legal destinations for the selected piece from the shared rules engine (FR-08, NFR-01). */

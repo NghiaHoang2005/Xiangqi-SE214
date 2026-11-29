@@ -1,5 +1,4 @@
 import {
-  generateLegalMoves,
   getPiece,
   isInCheck,
   InvalidFenError,
@@ -10,6 +9,7 @@ import {
   type Position,
 } from '@xiangqi/rules';
 import type { Piece, Side, Square } from '@xiangqi/shared';
+import { isSameSquare, legalMovesFor } from '../components/board/selection';
 
 export interface LocalMove {
   from: Square;
@@ -21,14 +21,6 @@ export interface LocalMove {
 
 export const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
 
-/** Legal destinations for `mySide`'s piece on `from`; empty when it is not their turn or piece. */
-export function legalMovesFor(position: Position, mySide: Side, from: Square): Square[] {
-  if (position.turn !== mySide) return [];
-  const piece = getPiece(position.board, from);
-  if (!piece || piece.side !== mySide) return [];
-  return generateLegalMoves(position.board, from);
-}
-
 /**
  * Plays `from → to` for `mySide` with the shared Rules Engine, the same check the server runs.
  * Returns null for anything the server would reject, so an illegal move is never sent (FR-08).
@@ -39,13 +31,11 @@ export function tryLocalMove(
   from: Square,
   to: Square,
 ): LocalMove | null {
-  if (
-    !legalMovesFor(position, mySide, from).some((s) => s.file === to.file && s.rank === to.rank)
-  ) {
+  const piece = getPiece(position.board, from);
+  if (!piece || !legalMovesFor(position, mySide, from).some((s) => isSameSquare(s, to))) {
     return null;
   }
 
-  const piece = getPiece(position.board, from)!;
   const capture = getPiece(position.board, to);
   const board = setPiece(setPiece(position.board, from, null), to, piece);
   return { from, to, piece, capture, position: { board, turn: otherSide(mySide) } };
