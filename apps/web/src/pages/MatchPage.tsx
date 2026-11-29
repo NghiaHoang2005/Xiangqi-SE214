@@ -7,7 +7,7 @@ import {
   resolvePieceSelection,
   XiangqiBoard,
 } from '../components/board';
-import { isSideToMoveInCheck, tryLocalMove } from '../match/clientRules';
+import { isSideToMoveInCheck, otherSide, tryLocalMove } from '../match/clientRules';
 import { Button } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
@@ -24,7 +24,6 @@ interface MatchView {
   /** The side of the guest looking at this screen; decides "you" vs "opponent". */
   mySide: Side;
   timeControl: TimeControl;
-  turn: Side;
   seats: Record<Side, SeatView>;
   moveCount: number;
 }
@@ -46,13 +45,10 @@ function previewMatch(): MatchView {
   return {
     mySide: 'RED',
     timeControl,
-    turn: 'RED',
     seats: { RED: seat('RED', 'Bạn'), BLACK: seat('BLACK', 'Kỳ thủ Đen') },
     moveCount: 0,
   };
 }
-
-const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
 
 function formatClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
@@ -95,7 +91,7 @@ export function MatchPage() {
     [board, currentTurn, match.mySide, effectiveSelectedSquare],
   );
 
-  // Until SubmitMove is wired (US-20), the move is only applied locally.
+  // Until SubmitMove is wired (US-20), the move is only applied locally and captures are not tracked.
   const handleSquareClick = (sq: Square) => {
     const move = effectiveSelectedSquare
       ? tryLocalMove(position, match.mySide, effectiveSelectedSquare, sq)

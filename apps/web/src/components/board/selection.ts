@@ -1,5 +1,6 @@
-import { generateLegalMoves, getPiece, type Board } from '@xiangqi/rules';
+import { getPiece, type Board } from '@xiangqi/rules';
 import type { Side, Square } from '@xiangqi/shared';
+import { legalMovesFor } from '../../match/clientRules';
 
 export function isSameSquare(a: Square | null | undefined, b: Square | null | undefined): boolean {
   if (!a || !b) return false;
@@ -38,10 +39,7 @@ export function resolvePieceSelection(params: {
   return null;
 }
 
-/**
- * Computes legal destinations from the shared @xiangqi/rules engine (FR-08, NFR-01).
- * Re-checks turn and piece ownership because generateLegalMoves itself is turn-agnostic.
- */
+/** Legal destinations for the selected piece from the shared rules engine (FR-08, NFR-01). */
 export function getLegalMovesForSelection(params: {
   board: Board;
   turn: Side;
@@ -49,10 +47,5 @@ export function getLegalMovesForSelection(params: {
   selectedSquare: Square | null;
 }): Square[] {
   const { board, turn, mySide, selectedSquare } = params;
-  if (!selectedSquare || turn !== mySide) return [];
-
-  const piece = getPiece(board, selectedSquare);
-  if (!piece || piece.side !== mySide) return [];
-
-  return generateLegalMoves(board, selectedSquare);
+  return selectedSquare ? legalMovesFor({ board, turn }, mySide, selectedSquare) : [];
 }

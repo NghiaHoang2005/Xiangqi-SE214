@@ -19,7 +19,15 @@ export interface LocalMove {
   position: Position;
 }
 
-const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
+export const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
+
+/** Legal destinations for `mySide`'s piece on `from`; empty when it is not their turn or piece. */
+export function legalMovesFor(position: Position, mySide: Side, from: Square): Square[] {
+  if (position.turn !== mySide) return [];
+  const piece = getPiece(position.board, from);
+  if (!piece || piece.side !== mySide) return [];
+  return generateLegalMoves(position.board, from);
+}
 
 /**
  * Plays `from → to` for `mySide` with the shared Rules Engine, the same check the server runs.
@@ -31,15 +39,13 @@ export function tryLocalMove(
   from: Square,
   to: Square,
 ): LocalMove | null {
-  if (position.turn !== mySide) return null;
-  const piece = getPiece(position.board, from);
-  if (!piece || piece.side !== mySide) return null;
   if (
-    !generateLegalMoves(position.board, from).some((s) => s.file === to.file && s.rank === to.rank)
+    !legalMovesFor(position, mySide, from).some((s) => s.file === to.file && s.rank === to.rank)
   ) {
     return null;
   }
 
+  const piece = getPiece(position.board, from)!;
   const capture = getPiece(position.board, to);
   const board = setPiece(setPiece(position.board, from, null), to, piece);
   return { from, to, piece, capture, position: { board, turn: otherSide(mySide) } };
