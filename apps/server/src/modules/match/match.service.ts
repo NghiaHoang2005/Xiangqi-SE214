@@ -1,0 +1,123 @@
+import { Injectable } from '@nestjs/common';
+import type { Match } from '@prisma/client';
+import {
+  generateLegalMoves,
+  getPiece,
+  isInCheck,
+  parseFen,
+  setPiece,
+  stateHash,
+  toFen,
+  type Position,
+} from '@xiangqi/rules';
+import {
+  ErrorCode,
+  isOnBoard,
+  type ClockState,
+  type MoveAcceptedPayload,
+  type Piece,
+  type Square,
+  type SubmitMoveRequest,
+} from '@xiangqi/shared';
+import { DomainException } from '../../common/domain.exception';
+import { MatchRepository, type MoveDecision } from './match.repository';
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function invalid(field: string): never {
+  throw new DomainException(ErrorCode.VALIDATION_FAILED, `Invalid ${field}`, undefined, { field });
+}
+
+function square(value: unknown, field: string): Square {
+  if (typeof value !== 'object' || value === null || !isOnBoard(value as Square)) invalid(field);
+  const { file, rank } = value as Square;
+  return { file, rank };
+}
+
+@Injectable()
+export class MatchService {
+  constructor(private readonly repository: MatchRepository) {}
+
+  /** The gateway supplies the authenticated guest, never an identity from the request body. */
+  async submitMove(guestId: string, request: SubmitMoveRequest | undefined) {
+    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
+      throw new DomainException(ErrorCode.NOT_FOUND);
+    }
+    if (typeof request.moveId !== 'string' || !UUID_V4.test(request.moveId)) invalid('moveId');
+    if (!Number.isSafeInteger(request.version) || request.version < 0) invalid('version');
+    const from = square(request.from, 'from');
+    const to = square(request.to, 'to');
+    const result = await this.repository.commitMove(
+      request.matchId,
+      request.version,
+      { moveId: request.moveId, guestId, actorType: 'HUMAN', from, to },
+      (match) => this.decide(match, guestId, from, to),
+      (match) => {
+        if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+          throw new DomainException(ErrorCode.ACCESS_DENIED);
+        }
+      },
+    );
+    // SCRUM-164 adds the authoritative rejection snapshot at this boundary.
+    if (result.status === 'rejected') throw new DomainException(result.code);
+
+    // Rebuild retries entirely from the persisted move, even if the match has advanced.
+    const { move } = result;
+    const turn = parseFen(move.fen).turn;
+    const clocks = move.clockAfter as unknown as ClockState;
+    const payload: MoveAcceptedPayload = {
+      matchId: move.matchId,
+      moveId: move.moveId,
+      ply: move.ply,
+      version: move.version,
+      actorType: move.actorType,
+      side: turn === 'RED' ? 'BLACK' : 'RED',
+      from: move.fromSquare as unknown as Square,
+      to: move.toSquare as unknown as Square,
+      capture: move.capture as unknown as Piece | null,
+      turn,
+      checkState: move.checkState,
+      fen: move.fen,
+      stateHash: move.stateHash,
+      clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
+      committedAt: move.createdAt.toISOString(),
+    };
+    return { payload, replayed: result.replayed };
+  }
+
+  private decide(match: Match, guestId: string, from: Square, to: Square): MoveDecision {
+    const side = match.redGuestId === guestId ? 'RED' : 'BLACK';
+    if (match.turn !== side) return { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN };
+    const position = match.snapshot as unknown as Position;
+    if (position.turn !== match.turn) throw new Error('Stored position turn does not match match');
+    const piece = getPiece(position.board, from);
+    if (
+      piece?.side !== side ||
+      !generateLegalMoves(position.board, from).some(
+        (target) => target.file === to.file && target.rank === to.rank,
+      )
+    ) {
+      return { kind: 'reject', code: ErrorCode.MOVE_ILLEGAL };
+    }
+    const next: Position = {
+      board: setPiece(setPiece(position.board, from, null), to, piece),
+      turn: side === 'RED' ? 'BLACK' : 'RED',
+    };
+    return {
+      kind: 'accept',
+      capture: getPiece(position.board, to),
+      snapshot: {
+        board: next.board.map((cell) => (cell ? { ...cell } : null)),
+        turn: next.turn,
+      },
+      fen: toFen(next),
+      stateHash: stateHash(next),
+      checkState: isInCheck(next.board, next.turn) ? 'CHECK' : 'NONE',
+      turn: next.turn,
+      // SCRUM-167 owns elapsed time, increment and the next clock reference instant.
+      clocks: match.clocks!,
+    };
+  }
+}
