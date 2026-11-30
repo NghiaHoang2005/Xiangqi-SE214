@@ -78,6 +78,18 @@ describe('stateFromSnapshot', () => {
     expect(reloaded.ply).toBeNull();
   });
 
+  it('keeps the move count for a snapshot at the same version, e.g. after a rejection', () => {
+    const update = applyMoveAccepted(start(), cannonMove());
+    if (update.kind !== 'applied') throw new Error('expected applied');
+    const lastMove = { from: CANNON_FROM, to: CANNON_TO };
+    const { fen, stateHash: hash } = cannonMove();
+    const same = snapshot({ version: 1, turn: 'BLACK', fen, stateHash: hash, lastMove });
+
+    expect(stateFromSnapshot(same, update.state)!.ply).toBe(1);
+    expect(stateFromSnapshot({ ...same, version: 2 }, update.state)!.ply).toBeNull();
+    expect(stateFromSnapshot({ ...same, matchId: 'other' }, update.state)!.ply).toBeNull();
+  });
+
   it('returns null for a board it cannot read', () => {
     expect(stateFromSnapshot(snapshot({ fen: 'not a fen' }))).toBeNull();
   });

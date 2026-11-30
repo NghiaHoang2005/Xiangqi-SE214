@@ -4,6 +4,7 @@ import {
   ErrorCode,
   isMoveRejection,
   squareToIndex,
+  type GameEndedPayload,
   type GameMode,
   type MatchSnapshot,
   type MoveAcceptedPayload,
@@ -108,8 +109,9 @@ export function MatchPage() {
 
   const [match, setMatch] = useState<MatchState | null>(null);
   const matchRef = useRef<MatchState | null>(null);
-  // A MoveAccepted that beat the JoinMatch Ack; applied on top of the snapshot.
+  // Events that beat the JoinMatch Ack; applied on top of the snapshot.
   const earlyMoveRef = useRef<MoveAcceptedPayload | null>(null);
+  const earlyEndRef = useRef<GameEndedPayload | null>(null);
   const [failure, setFailure] = useState<MatchFailure | null>(null);
   const [syncRound, setSyncRound] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -137,21 +139,36 @@ export function MatchPage() {
     [commit, resync],
   );
 
+  const acceptGameEnded = useCallback(
+    (end: GameEndedPayload) => {
+      const current = matchRef.current;
+      if (!current || current.matchId !== end.matchId) {
+        earlyEndRef.current = end;
+        return;
+      }
+      commit(applyGameEnded(current, end));
+    },
+    [commit],
+  );
+
   const acceptSnapshot = useCallback(
     (snapshot: MatchSnapshot) => {
       if (!shouldReplaceWith(matchRef.current, snapshot)) return;
-      const next = stateFromSnapshot(snapshot);
+      const next = stateFromSnapshot(snapshot, matchRef.current);
       if (!next) {
         setFailure(UNREADABLE_STATE);
         return;
       }
       setFailure(null);
       commit(next);
-      const early = earlyMoveRef.current;
+      const earlyMove = earlyMoveRef.current;
+      const earlyEnd = earlyEndRef.current;
       earlyMoveRef.current = null;
-      if (early) acceptMove(early);
+      earlyEndRef.current = null;
+      if (earlyMove) acceptMove(earlyMove);
+      if (earlyEnd) acceptGameEnded(earlyEnd);
     },
-    [commit, acceptMove],
+    [commit, acceptMove, acceptGameEnded],
   );
 
   // Subscribed before JoinMatch is sent so no move between the two is lost.
@@ -159,15 +176,12 @@ export function MatchPage() {
     if (!sessionReady || !connected) return;
     const service = getServices().match;
     const offMove = service.onMoveAccepted(matchId, acceptMove);
-    const offEnd = service.onGameEnded(matchId, (end) => {
-      const current = matchRef.current;
-      if (current) commit(applyGameEnded(current, end));
-    });
+    const offEnd = service.onGameEnded(matchId, acceptGameEnded);
     return () => {
       offMove();
       offEnd();
     };
-  }, [matchId, sessionReady, connected, acceptMove, commit]);
+  }, [matchId, sessionReady, connected, acceptMove, acceptGameEnded]);
 
   // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
   // `connected` turns true (docs/api-contract.md §6), and after a hash mismatch (NFR-06).

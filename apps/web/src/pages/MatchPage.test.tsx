@@ -218,6 +218,61 @@ describe('MatchPage', () => {
     expect(screen.getByText('0 nước đi')).toBeTruthy();
   });
 
+  it('keeps the move count when a move is rejected mid-game', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(red, matchId);
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+    await screen.findByText('1 nước đi');
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 1,
+        from: { file: 1, rank: 7 },
+        to: { file: 4, rank: 7 },
+      }),
+    );
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+
+    sharedStorage.setItem(MOCK_REJECT_NEXT_MOVE_KEY, 'MOVE_ILLEGAL');
+    fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
+    fireEvent.click(screen.getByTestId('square-2-2'));
+
+    await waitFor(() => expect(screen.queryByText('Đang gửi nước đi…')).toBeNull());
+    expect(piece(/Mã Đỏ tại cột 2, hàng 1/)).toBeTruthy();
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+  });
+
+  it('applies a GameEnded that arrives before the JoinMatch Ack', async () => {
+    const { red, matchId } = await startMatch();
+    const snapshot = await red.match.joinMatch(matchId);
+    let answerJoin: () => void = () => {};
+    vi.spyOn(red.match, 'joinMatch').mockImplementation(
+      () => new Promise((resolve) => (answerJoin = () => resolve(snapshot))),
+    );
+    await actAs(red);
+    renderMatch(matchId);
+    await waitFor(() => expect(red.match.joinMatch).toHaveBeenCalled());
+
+    act(() =>
+      bus.publish({
+        type: 'GameEnded',
+        payload: {
+          matchId,
+          version: snapshot.version + 1,
+          winner: 'BLACK',
+          endReason: 'TIMEOUT',
+          clocks: { redMs: 0, blackMs: 600_000 },
+          endedAt: new Date().toISOString(),
+        },
+      }),
+    );
+    act(() => answerJoin());
+
+    expect(await screen.findByText('Ván đấu đã kết thúc')).toBeTruthy();
+  });
+
   it('sends JoinMatch again after a reconnect', async () => {
     const { red, matchId } = await startMatch();
     const joinMatch = vi.spyOn(red.match, 'joinMatch');
