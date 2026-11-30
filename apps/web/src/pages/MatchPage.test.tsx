@@ -1,191 +1,272 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setServicesForTests, type Services } from '../services';
+import {
+  createMemoryBus,
+  createMemoryStorage,
+  createMockServices,
+  MOCK_REJECT_NEXT_MOVE_KEY,
+  type MockEvent,
+} from '../services/mock';
+import { resetSessionForTests } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
+import { useSessionStore } from '../stores/session';
 import { MatchPage } from './MatchPage';
+
+let sharedStorage = createMemoryStorage();
+let bus = createMemoryBus<MockEvent>();
+
+async function newGuest(): Promise<Services> {
+  const services = createMockServices({
+    latencyMs: 0,
+    sessionStorage: createMemoryStorage(),
+    sharedStorage,
+    bus,
+  });
+  await services.session.bootstrap();
+  return services;
+}
+
+async function startMatch() {
+  const red = await newGuest();
+  const black = await newGuest();
+  const room = await red.room.createRoom({
+    timeControl: { initialMinutes: 10, incrementSeconds: 5 },
+    preferredSide: 'RED',
+  });
+  const { matchId } = await black.room.joinRoom({ roomId: room.roomId });
+  return { red, black, matchId: matchId! };
+}
+
+async function actAs(services: Services) {
+  setServicesForTests(services);
+  useSessionStore.getState().setSession(await services.session.bootstrap());
+}
+
+// A data router's navigate() builds a fetch Request, whose AbortSignal jsdom rejects on Node.
+function renderMatch(matchId: string) {
+  return render(
+    <MemoryRouter
+      initialEntries={[`/match/${matchId}`]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    >
+      <Routes>
+        <Route path="/" element={<h1>Trang chủ</h1>} />
+        <Route path="/match/:matchId" element={<MatchPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+async function openAs(services: Services, matchId: string) {
+  await actAs(services);
+  const view = renderMatch(matchId);
+  await screen.findByRole('region', { name: /Bàn cờ tướng/ });
+  return view;
+}
+
+const panels = (container: HTMLElement) => [
+  ...container.querySelectorAll<HTMLElement>('.player-panel'),
+];
+const piece = (name: RegExp) => screen.getByRole('button', { name });
+
+beforeEach(() => {
+  sharedStorage = createMemoryStorage();
+  bus = createMemoryBus<MockEvent>();
+  useConnectionStore.getState().setStatus('connected');
+});
 
 afterEach(() => {
   cleanup();
-  useConnectionStore.setState({ status: 'idle' });
+  setServicesForTests(null);
+  resetSessionForTests();
+  useConnectionStore.getState().setStatus('idle');
 });
 
-const MATCH_ID = 'eedb11a5-a275-4fff-87b0-2ee5934477d7';
-
-function renderMatch(path = `/match/${MATCH_ID}`) {
-  const router = createMemoryRouter([{ path: '/match/:matchId', element: <MatchPage /> }], {
-    initialEntries: [path],
-  });
-  return render(<RouterProvider router={router} future={{ v7_startTransition: true }} />);
-}
-
-function panels(container: HTMLElement) {
-  return [...container.querySelectorAll<HTMLElement>('.player-panel')];
-}
-
 describe('MatchPage', () => {
-  it('renders accessible heading, turn bar, and both player panels', () => {
-    renderMatch();
+  it('loads the match from JoinMatch with start-of-game values only', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Bàn đấu' })).toBeTruthy();
-    expect(screen.getByText(`#${MATCH_ID.slice(0, 8)}`)).toBeTruthy();
+    expect(screen.getByText(`#${matchId.slice(0, 8)}`)).toBeTruthy();
     expect(screen.getByText('Bạn')).toBeTruthy();
     expect(screen.getByText('Kỳ thủ Đen')).toBeTruthy();
-    expect(screen.getAllByText('Lượt của bạn').length).toBeGreaterThan(0);
-  });
-
-  it('shows only start-of-game values, not invented stats', () => {
-    const { container } = renderMatch();
-
     expect(screen.getAllByText('10:00')).toHaveLength(2);
     expect(screen.getByText('Đồng hồ: 10 phút + 5 giây mỗi nước')).toBeTruthy();
     expect(screen.getByText('0 nước đi')).toBeTruthy();
+    expect(screen.getAllByText('Lượt của bạn').length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /(Đỏ|Đen).+tại cột/ })).toHaveLength(32);
     expect(container.textContent).not.toMatch(/Elo|Độ trễ|Fair Play|Xếp Hạng|Thắng \d+%/);
   });
 
-  it('keeps "you" on your own side when the board is flipped', () => {
-    const { container } = renderMatch();
+  it('shows the board from the guest own side', async () => {
+    const { black, matchId } = await startMatch();
+    const { container } = await openAs(black, matchId);
 
-    const [topBefore, bottomBefore] = panels(container);
-    expect(bottomBefore!.dataset.side).toBe('RED');
-    expect(within(bottomBefore!).getByText('(Kỳ thủ Đỏ)')).toBeTruthy();
-    expect(within(topBefore!).getByText('(Đối thủ)')).toBeTruthy();
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-orientation'),
+    ).toBe('BLACK');
+    const [top, bottom] = panels(container);
+    expect(bottom!.dataset.side).toBe('BLACK');
+    expect(top!.dataset.active).toBe('true');
+    expect(within(top!).getAllByText('Lượt đối thủ').length).toBeGreaterThan(0);
+  });
+
+  it('keeps "you" on your own side when the board is flipped', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
 
     fireEvent.click(screen.getAllByRole('button', { name: /Đảo góc nhìn bàn cờ/ })[0]!);
 
-    const [topAfter, bottomAfter] = panels(container);
-    expect(topAfter!.dataset.side).toBe('RED');
-    expect(within(topAfter!).getByText('(Kỳ thủ Đỏ)')).toBeTruthy();
-    expect(within(bottomAfter!).getByText('(Đối thủ)')).toBeTruthy();
-  });
-
-  it('marks the opponent turn after the turn changes', () => {
-    const { container } = renderMatch();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Đổi lượt (demo)' }));
-
     const [top, bottom] = panels(container);
-    expect(top!.dataset.active).toBe('true');
-    expect(within(top!).getAllByText('Lượt đối thủ').length).toBeGreaterThan(0);
-    expect(bottom!.dataset.active).toBe('false');
+    expect(top!.dataset.side).toBe('RED');
+    expect(within(top!).getByText('(Kỳ thủ Đỏ)')).toBeTruthy();
+    expect(within(bottom!).getByText('(Đối thủ)')).toBeTruthy();
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-orientation'),
+    ).toBe('BLACK');
   });
 
-  it('disables draw and resign until those features exist', () => {
-    renderMatch();
+  it('selects only own pieces on own turn and shows Rules Engine moves (FR-08)', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const legalCount = () =>
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count');
+
+    fireEvent.click(piece(/Tướng Đen tại cột 5, hàng 10/));
+    expect(legalCount()).toBe('0');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    expect(legalCount()).toBe('12');
+    expect(piece(/Mã Đen tại cột 2, hàng 10, có thể ăn/)).toBeTruthy();
+
+    fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
+    expect(legalCount()).toBe('2');
+  });
+
+  it('applies the accepted move, passes the turn and animates the last move', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await screen.findByText('1 nước đi');
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ })).toBeNull();
+    expect(panels(container)[0]!.dataset.active).toBe('true');
+    expect(screen.getByText('10:05')).toBeTruthy();
+
+    const arriving = container.querySelector<SVGGElement>('.board-piece-arrive');
+    expect(arriving?.querySelector('[aria-label^="Pháo Đỏ tại cột 5, hàng 3"]')).not.toBeNull();
+    expect(arriving?.style.getPropertyValue('--move-dx')).toBe('-117px');
+    expect(screen.getByTestId('last-move-origin')).toBeTruthy();
+    expect(screen.getByText('Pháo Đỏ đi từ cột 2, hàng 3 đến cột 5, hàng 3.')).toBeTruthy();
+
+    // Off-turn after the move: own pieces can no longer be selected.
+    fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count'),
+    ).toBe('0');
+  });
+
+  it('applies the opponent move broadcast to the other client (US-21)', async () => {
+    const { red, black, matchId } = await startMatch();
+    const { container } = await openAs(black, matchId);
+
+    await act(() =>
+      red.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 0,
+        from: { file: 1, rank: 2 },
+        to: { file: 4, rank: 2 },
+      }),
+    );
+
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+    expect(container.querySelector('.board-piece-arrive')).not.toBeNull();
+    expect(panels(container)[1]!.dataset.active).toBe('true');
+  });
+
+  it('shows captured pieces on the capturing side', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(piece(/Mã Đen tại cột 2, hàng 10, có thể ăn/));
+
+    await screen.findByText('1 nước đi');
+    expect(screen.getAllByRole('button', { name: /(Đỏ|Đen).+tại cột/ })).toHaveLength(31);
+    const redPanel = panels(container).find((p) => p.dataset.side === 'RED')!;
+    expect(within(redPanel).getAllByText('馬').length).toBeGreaterThan(0);
+  });
+
+  it('keeps the server board when the move is rejected', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    sharedStorage.setItem(MOCK_REJECT_NEXT_MOVE_KEY, 'STALE_STATE');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await waitFor(() => expect(screen.queryByText('Đang gửi nước đi…')).toBeNull());
+    expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('0 nước đi')).toBeTruthy();
+  });
+
+  it('sends JoinMatch again after a reconnect', async () => {
+    const { red, matchId } = await startMatch();
+    const joinMatch = vi.spyOn(red.match, 'joinMatch');
+    await openAs(red, matchId);
+    expect(joinMatch).toHaveBeenCalledTimes(1);
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    await waitFor(() => expect(joinMatch).toHaveBeenCalledTimes(2));
+  });
+
+  it('explains a match the guest has no seat in', async () => {
+    const { matchId } = await startMatch();
+    await actAs(await newGuest());
+    renderMatch(matchId);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Bạn không phải người chơi của ván đấu này.',
+    );
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+  });
+
+  it('reports the real socket state instead of a fixed "connected"', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+
+    expect(screen.getByRole('img', { name: 'Đang kết nối lại' })).toBeTruthy();
+  });
+
+  it('disables draw and resign until those features exist', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
 
     for (const name of ['Cầu hòa', 'Đầu hàng']) {
       for (const button of screen.getAllByRole('button', { name })) {
         expect((button as HTMLButtonElement).disabled).toBe(true);
       }
     }
-    expect(screen.queryByRole('button', { name: /Xin thua|Trò chuyện/ })).toBeNull();
   });
 
-  it('reports the real socket state instead of a fixed "connected"', () => {
-    useConnectionStore.setState({ status: 'reconnecting' });
-    renderMatch();
-
-    expect(screen.getByRole('img', { name: 'Đang kết nối lại' })).toBeTruthy();
-  });
-
-  it('renders the starting position and flips the board with the panels', () => {
-    const { container } = renderMatch();
-
-    const board = () => container.querySelector('.xiangqi-board-container');
-    expect(board()?.getAttribute('data-orientation')).toBe('RED');
-    expect(screen.getAllByRole('button', { name: /(Đỏ|Đen).+tại cột/ })).toHaveLength(32);
-
-    fireEvent.click(screen.getAllByRole('button', { name: /Đảo góc nhìn bàn cờ/ })[0]!);
-    expect(board()?.getAttribute('data-orientation')).toBe('BLACK');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Đảo góc nhìn' }));
-    expect(board()?.getAttribute('data-orientation')).toBe('RED');
-  });
-
-  it('scales the board SVG instead of overflowing on narrow screens (NFR-04)', () => {
-    const { container } = renderMatch();
+  it('scales the board SVG instead of overflowing on narrow screens (NFR-04)', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
 
     const svg = container.querySelector('.xiangqi-board-svg');
     expect(svg?.getAttribute('viewBox')).toBe('0 0 360 400');
     expect(svg?.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
-  });
-
-  it('selects own piece on own turn, shows Rules Engine legal moves, and forbids enemy/off-turn selection (FR-08)', () => {
-    const { container } = renderMatch();
-    const boardContainer = () => container.querySelector('.xiangqi-board-container');
-
-    // 1. Clicking Black General on Red turn does nothing
-    fireEvent.click(screen.getByRole('button', { name: /Tướng Đen tại cột 5, hàng 10/ }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('0');
-    expect(container.querySelector('.board-piece-token.is-selected')).toBeNull();
-
-    // 2. Clicking Red Cannon at (1, 2) selects it and highlights 12 legal moves (11 quiet + 1 capture)
-    const redCannon = screen.getByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ });
-    fireEvent.click(redCannon);
-
-    expect(redCannon.getAttribute('aria-pressed')).toBe('true');
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('12');
-    expect(container.querySelectorAll('.legal-move-indicator')).toHaveLength(11);
-    expect(container.querySelectorAll('.legal-capture-ring')).toHaveLength(1);
-    expect(
-      screen.getByRole('button', { name: /Mã Đen tại cột 2, hàng 10, có thể ăn/ }),
-    ).toBeTruthy();
-
-    // 3. Clicking another Red piece switches selection to Horse at (1, 0) -> 2 legal moves
-    fireEvent.click(screen.getByRole('button', { name: /Mã Đỏ tại cột 2, hàng 1/ }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('2');
-    expect(screen.getByTestId('square-0-2').getAttribute('data-legal-move')).toBe('move');
-    expect(screen.getByTestId('square-2-2').getAttribute('data-legal-move')).toBe('move');
-
-    // 4. Clicking selected Horse again deselects it
-    fireEvent.click(screen.getByRole('button', { name: /Mã Đỏ tại cột 2, hàng 1/ }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('0');
-
-    // 5. Re-select Red piece, then switch turn to Black -> selection clears and Red piece cannot be selected
-    fireEvent.click(screen.getByRole('button', { name: /Mã Đỏ tại cột 2, hàng 1/ }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('2');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Đổi lượt (demo)' }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('0');
-
-    fireEvent.click(screen.getByRole('button', { name: /Mã Đỏ tại cột 2, hàng 1/ }));
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('0');
-    expect(container.querySelector('.board-piece-token.is-selected')).toBeNull();
-  });
-
-  it('plays a legal move through the Rules Engine and passes the turn', () => {
-    const { container } = renderMatch();
-    const boardContainer = () => container.querySelector('.xiangqi-board-container');
-
-    fireEvent.click(screen.getByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ }));
-    fireEvent.click(screen.getByTestId('square-4-2'));
-
-    expect(screen.getByRole('button', { name: /Pháo Đỏ tại cột 5, hàng 3/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ })).toBeNull();
-    expect(screen.getByText('1 nước đi')).toBeTruthy();
-    expect(boardContainer()?.getAttribute('data-legal-count')).toBe('0');
-
-    const [top] = panels(container);
-    expect(top!.dataset.active).toBe('true');
-  });
-
-  it('clears the last-move highlight when the demo button switches the turn', () => {
-    const { container } = renderMatch();
-
-    fireEvent.click(screen.getByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ }));
-    fireEvent.click(screen.getByTestId('square-4-2'));
-    expect(container.querySelector('.is-last-move')).not.toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Đổi lượt (demo)' }));
-
-    expect(container.querySelector('.is-last-move')).toBeNull();
-  });
-
-  it('captures with a legal move', () => {
-    renderMatch();
-
-    fireEvent.click(screen.getByRole('button', { name: /Pháo Đỏ tại cột 2, hàng 3/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Mã Đen tại cột 2, hàng 10, có thể ăn/ }));
-
-    expect(screen.getAllByRole('button', { name: /(Đỏ|Đen).+tại cột/ })).toHaveLength(31);
   });
 });
