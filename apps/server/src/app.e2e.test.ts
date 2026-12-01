@@ -4,8 +4,10 @@ import { INITIAL_FEN, createInitialPosition } from '@xiangqi/rules';
 import {
   ClientEvent,
   GUEST_SESSION_COOKIE,
+  SIDE_PREFERENCES,
   ServerEvent,
   SystemEvent,
+  TIME_CONTROL_PRESETS,
   isValidJoinCode,
   type Ack,
   type MatchStartedPayload,
@@ -35,12 +37,15 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
     expect(response.status).toBe(201);
     const { guestId } = await response.json();
     const cookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
-    const socket = io(baseUrl, {
+    return { guestId, cookie, socket: connectSocket(cookie) };
+  }
+
+  function connectSocket(cookie: string): Socket {
+    return io(baseUrl, {
       transports: ['websocket'],
       reconnection: false,
       extraHeaders: { cookie },
     });
-    return { guestId, socket };
   }
 
   function nextEvent<T>(socket: Socket, event: string): Promise<T> {
@@ -252,6 +257,121 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
     }
   });
 
+  describe('SCRUM-145 CreateRoom configuration', () => {
+    const validTimeControl = { initialMinutes: 10, incrementSeconds: 5 };
+    const requestId = 'scrum145_create';
+    const presets = [5, 10, 15].flatMap((initialMinutes) =>
+      [0, 5].map((incrementSeconds) => ({ initialMinutes, incrementSeconds })),
+    );
+
+    it.each(
+      presets.flatMap((timeControl) =>
+        (['RED', 'BLACK', 'RANDOM'] as const).map((preferredSide) => ({
+          ...timeControl,
+          preferredSide,
+        })),
+      ),
+    )(
+      'creates a waiting room with $initialMinutes min, $incrementSeconds sec and $preferredSide',
+      async ({ initialMinutes, incrementSeconds, preferredSide }) => {
+        const { guestId, socket } = await connectGuest('Room QA host');
+        const timeControl = { initialMinutes, incrementSeconds };
+        try {
+          const ack: Ack<RoomView> = await socket
+            .timeout(2000)
+            .emitWithAck(ClientEvent.CreateRoom, {
+              timeControl,
+              preferredSide,
+              requestId,
+            });
+          expect(ack.ok).toBe(true);
+          if (!ack.ok) throw new Error(`CreateRoom failed: ${ack.error.code}`);
+          expect(ack.requestId).toBe(requestId);
+          const { roomId, joinCode, hostSide } = ack.data;
+          expect(roomId).toMatch(/^[\w-]{43}$/);
+          expect(isValidJoinCode(joinCode)).toBe(true);
+          if (preferredSide === 'RANDOM') expect(['RED', 'BLACK']).toContain(hostSide);
+          else expect(hostSide).toBe(preferredSide);
+          expect(ack.data).toMatchObject({
+            status: 'WAITING',
+            hostGuestId: guestId,
+            yourSide: hostSide,
+            timeControl,
+            matchId: null,
+            seats: [{ guestId, side: hostSide, connectionState: 'CONNECTED' }],
+          });
+          const room = await app.get(PrismaService).room.findUniqueOrThrow({
+            where: { roomId },
+            include: { seats: true },
+          });
+          expect(room).toMatchObject({
+            status: 'WAITING',
+            hostGuestId: guestId,
+            preferredSide,
+            timeControl,
+            joinCode,
+            seats: [{ guestId, side: hostSide }],
+          });
+        } finally {
+          socket.close();
+        }
+      },
+    );
+
+    it.each([
+      { field: 'timeControl', label: 'missing time control', value: undefined },
+      { field: 'timeControl', label: 'null time control', value: null },
+      {
+        field: 'timeControl',
+        label: 'unsupported initial minutes',
+        value: { initialMinutes: 7, incrementSeconds: 0 },
+      },
+      {
+        field: 'timeControl',
+        label: 'unsupported increment',
+        value: { initialMinutes: 10, incrementSeconds: 2 },
+      },
+      {
+        field: 'timeControl',
+        label: 'string initial minutes',
+        value: { initialMinutes: '10', incrementSeconds: 5 },
+      },
+      { field: 'timeControl', label: 'missing increment', value: { initialMinutes: 10 } },
+      { field: 'preferredSide', label: 'missing side', value: undefined },
+      { field: 'preferredSide', label: 'null side', value: null },
+      { field: 'preferredSide', label: 'unknown side', value: 'BLUE' },
+      { field: 'preferredSide', label: 'lowercase side', value: 'red' },
+    ])('rejects $label without persisting a room or seat', async ({ field, value }) => {
+      const { socket } = await connectGuest('Room QA host');
+      const db = app.get(PrismaService);
+      try {
+        const countsBefore = await Promise.all([db.room.count(), db.roomSeat.count()]);
+        const ack: Ack<RoomView> = await socket.timeout(2000).emitWithAck(ClientEvent.CreateRoom, {
+          timeControl: validTimeControl,
+          preferredSide: 'RED',
+          [field]: value,
+          requestId,
+        });
+        expect(ack).toMatchObject({
+          ok: false,
+          requestId,
+          error: {
+            code: 'VALIDATION_FAILED',
+            requestId,
+            details: {
+              field,
+              allowed: field === 'timeControl' ? TIME_CONTROL_PRESETS : SIDE_PREFERENCES,
+            },
+          },
+        });
+        expect(ack).not.toHaveProperty('data');
+        expect(await Promise.all([db.room.count(), db.roomSeat.count()])).toEqual(countsBefore);
+      } finally {
+        socket.close();
+      }
+    });
+  });
+
   it('allocates the last seat once under concurrent joins and starts the same match for both players', async () => {
     const host = await connectGuest('Host player');
     const first = await connectGuest('First challenger');
@@ -283,8 +403,8 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
         first.socket.timeout(2000).emitWithAck(ClientEvent.JoinRoom, { joinCode: joinByCode }),
         second.socket.timeout(2000).emitWithAck(ClientEvent.JoinRoom, { roomId }),
       ]);
+      expect(joins.filter((join) => join.ok)).toHaveLength(1);
       const winningIndex = joins.findIndex((join) => join.ok);
-      expect(winningIndex).toBeGreaterThanOrEqual(0);
       const winner = [first, second][winningIndex];
       const [accepted, refused] = [joins[winningIndex], joins[1 - winningIndex]];
       if (!accepted.ok) throw new Error('JoinRoom failed');
@@ -316,7 +436,10 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
         .emitWithAck(ClientEvent.JoinRoom, { roomId });
       expect(retried).toMatchObject({ ok: true, data: { matchId, yourSide: 'RED' } });
       const db = app.get(PrismaService);
-      expect(await db.roomSeat.count({ where: { roomId } })).toBe(2);
+      expect(await db.roomSeat.findMany({ where: { roomId }, orderBy: { side: 'asc' } })).toEqual([
+        expect.objectContaining({ side: 'RED', guestId: winner.guestId }),
+        expect.objectContaining({ side: 'BLACK', guestId: host.guestId }),
+      ]);
       expect(await db.match.findMany({ where: { roomId } })).toMatchObject([
         {
           matchId,
@@ -333,6 +456,93 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
       first.socket.close();
       second.socket.close();
     }
+  });
+
+  describe('SCRUM-148 JoinRoom concurrency and capacity', () => {
+    async function createWaitingRoom(socket: Socket) {
+      const ack: Ack<RoomView> = await socket.timeout(2000).emitWithAck(ClientEvent.CreateRoom, {
+        timeControl: { initialMinutes: 5, incrementSeconds: 0 },
+        preferredSide: 'RED',
+      });
+      if (!ack.ok) throw new Error(`CreateRoom failed: ${ack.error.code}`);
+      return ack.data;
+    }
+
+    it('returns the same seat and match when two sockets use the same guest session concurrently', async () => {
+      const host = await connectGuest('Room host');
+      const guest = await connectGuest('Joining guest');
+      const secondSocket = connectSocket(guest.cookie);
+      try {
+        const { roomId, joinCode } = await createWaitingRoom(host.socket);
+        const joins: Array<Ack<RoomView>> = await Promise.all([
+          guest.socket.timeout(2000).emitWithAck(ClientEvent.JoinRoom, { roomId }),
+          secondSocket.timeout(2000).emitWithAck(ClientEvent.JoinRoom, { joinCode }),
+        ]);
+        const [first, second] = joins;
+        if (!first.ok || !second.ok) throw new Error('Both sockets should receive a seat');
+        const { matchId } = first.data;
+        expect(matchId).toEqual(expect.any(String));
+        for (const { data } of [first, second]) {
+          expect(data).toMatchObject({ roomId, matchId, status: 'STARTED', yourSide: 'BLACK' });
+        }
+        const db = app.get(PrismaService);
+        expect(await db.roomSeat.findMany({ where: { roomId } })).toHaveLength(2);
+        expect(
+          await db.roomSeat.findUnique({ where: { roomId_side: { roomId, side: 'BLACK' } } }),
+        ).toMatchObject({ guestId: guest.guestId });
+        expect(await db.match.findMany({ where: { roomId } })).toMatchObject([
+          { matchId, redGuestId: host.guestId, blackGuestId: guest.guestId },
+        ]);
+      } finally {
+        secondSocket.close();
+        guest.socket.close();
+        host.socket.close();
+      }
+    });
+
+    it('rejects a late guest by room ID and join code without changing seats or the match', async () => {
+      const host = await connectGuest('Room host');
+      const guest = await connectGuest('Joining guest');
+      const late = await connectGuest('Late guest');
+      try {
+        const { roomId, joinCode } = await createWaitingRoom(host.socket);
+        const joined: Ack<RoomView> = await guest.socket
+          .timeout(2000)
+          .emitWithAck(ClientEvent.JoinRoom, { roomId });
+        if (!joined.ok) throw new Error(`JoinRoom failed: ${joined.error.code}`);
+        expect(joined.data).toMatchObject({ status: 'STARTED', matchId: expect.any(String) });
+
+        const db = app.get(PrismaService);
+        const snapshot = () =>
+          Promise.all([
+            db.room.findUniqueOrThrow({
+              where: { roomId },
+              include: { seats: { orderBy: { side: 'asc' } } },
+            }),
+            db.match.findMany({ where: { roomId } }),
+          ]);
+        const before = await snapshot();
+        for (const [request, requestId] of [
+          [{ roomId }, 'join_full_by_id'],
+          [{ joinCode }, 'join_full_by_code'],
+        ] as const) {
+          const ack: Ack<RoomView> = await late.socket
+            .timeout(2000)
+            .emitWithAck(ClientEvent.JoinRoom, { ...request, requestId });
+          expect(ack).toMatchObject({
+            ok: false,
+            requestId,
+            error: { code: 'ROOM_FULL', requestId },
+          });
+          expect(ack).not.toHaveProperty('data');
+          expect(await snapshot()).toEqual(before);
+        }
+      } finally {
+        late.socket.close();
+        guest.socket.close();
+        host.socket.close();
+      }
+    });
   });
 
   it('rejects unknown join codes and closed or expired rooms', async () => {
