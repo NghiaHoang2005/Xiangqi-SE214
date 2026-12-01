@@ -17,9 +17,18 @@ const SERVER_DIR = join(__dirname, '..', '..');
  */
 export async function resetTestDatabase(): Promise<PrismaClient> {
   // Run Prisma directly so Windows does not need to execute a pnpm shell shim.
+  // Resolve the CLI file itself: since Prisma 6.19 the package's "." export points at
+  // build/types.js, which is not shipped, so require.resolve('prisma') fails.
   execFileSync(
     process.execPath,
-    [require.resolve('prisma'), 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate'],
+    [
+      require.resolve('prisma/build/index.js'),
+      'migrate',
+      'reset',
+      '--force',
+      '--skip-seed',
+      '--skip-generate',
+    ],
     {
       cwd: SERVER_DIR,
       env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
