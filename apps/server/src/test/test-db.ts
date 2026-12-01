@@ -16,9 +16,10 @@ const SERVER_DIR = join(__dirname, '..', '..');
  * also prove the migrations work. Returns a client connected to that database.
  */
 export async function resetTestDatabase(): Promise<PrismaClient> {
+  // Run Prisma directly so Windows does not need to execute a pnpm shell shim.
   execFileSync(
-    'pnpm',
-    ['exec', 'prisma', 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate'],
+    process.execPath,
+    [require.resolve('prisma'), 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate'],
     {
       cwd: SERVER_DIR,
       env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
