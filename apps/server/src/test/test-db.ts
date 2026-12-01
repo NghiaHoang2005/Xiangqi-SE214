@@ -17,8 +17,15 @@ const SERVER_DIR = join(__dirname, '..', '..');
  */
 export async function resetTestDatabase(): Promise<PrismaClient> {
   execFileSync(
-    'pnpm',
-    ['exec', 'prisma', 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate'],
+    process.execPath,
+    [
+      require.resolve('prisma/build/index.js'),
+      'migrate',
+      'reset',
+      '--force',
+      '--skip-seed',
+      '--skip-generate',
+    ],
     {
       cwd: SERVER_DIR,
       env: { ...process.env, DATABASE_URL: TEST_DATABASE_URL },
