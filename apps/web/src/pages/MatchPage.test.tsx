@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '../components/ui';
+import { ApiRequestError } from '../lib/errors';
 import { setServicesForTests, type Services } from '../services';
 import {
   createMemoryBus,
@@ -47,15 +49,17 @@ async function actAs(services: Services) {
 // A data router's navigate() builds a fetch Request, whose AbortSignal jsdom rejects on Node.
 function renderMatch(matchId: string) {
   return render(
-    <MemoryRouter
-      initialEntries={[`/match/${matchId}`]}
-      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-    >
-      <Routes>
-        <Route path="/" element={<h1>Trang chủ</h1>} />
-        <Route path="/match/:matchId" element={<MatchPage />} />
-      </Routes>
-    </MemoryRouter>,
+    <ToastProvider>
+      <MemoryRouter
+        initialEntries={[`/match/${matchId}`]}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <Routes>
+          <Route path="/" element={<h1>Trang chủ</h1>} />
+          <Route path="/match/:matchId" element={<MatchPage />} />
+        </Routes>
+      </MemoryRouter>
+    </ToastProvider>,
   );
 }
 
@@ -205,17 +209,127 @@ describe('MatchPage', () => {
     expect(within(redPanel).getAllByText('馬').length).toBeGreaterThan(0);
   });
 
-  it('keeps the server board when the move is rejected', async () => {
+  it('shows the move as pending, then rolls it back with a toast when rejected (US-22)', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);
-    sharedStorage.setItem(MOCK_REJECT_NEXT_MOVE_KEY, 'STALE_STATE');
+    sharedStorage.setItem(MOCK_REJECT_NEXT_MOVE_KEY, 'MOVE_ILLEGAL');
 
     fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
     fireEvent.click(screen.getByTestId('square-4-2'));
 
-    await waitFor(() => expect(screen.queryByText('Đang gửi nước đi…')).toBeNull());
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('Đang gửi nước đi…')).toBeTruthy();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Nước đi không hợp lệ');
     expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pháo Đỏ tại cột 5, hàng 3/ })).toBeNull();
     expect(screen.getByText('0 nước đi')).toBeTruthy();
+    expect(screen.queryByText('Đang gửi nước đi…')).toBeNull();
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+    await screen.findByText('1 nước đi');
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+  });
+
+  it.each([
+    ['NOT_YOUR_TURN', 'Chưa đến lượt bạn'],
+    ['STALE_STATE', 'Bàn cờ đã thay đổi'],
+    ['GAME_FINISHED', 'Ván đấu đã kết thúc'],
+  ])('explains a %s rejection in Vietnamese', async (code, message) => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    sharedStorage.setItem(MOCK_REJECT_NEXT_MOVE_KEY, code);
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(message);
+    expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+  });
+
+  it('replaces the board with the newer snapshot on STALE_STATE', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const submitMove = red.match.submitMove.bind(red.match);
+    // Another tab of the same player moves first, so this move arrives at a stale version.
+    vi.spyOn(red.match, 'submitMove').mockImplementationOnce(async (input) => {
+      await submitMove({ ...input, from: { file: 1, rank: 0 }, to: { file: 2, rank: 2 } });
+      throw new ApiRequestError({
+        code: 'STALE_STATE',
+        message: 'stale',
+        details: { moveId: input.moveId, snapshot: await red.match.joinMatch(matchId) },
+      });
+    });
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Bàn cờ đã thay đổi');
+    expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+    expect(piece(/Mã Đỏ tại cột 3, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
+  it('keeps the move count when the STALE_STATE snapshot beats the broadcast', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const submitMove = red.match.submitMove.bind(red.match);
+    let heldBroadcast: MockEvent | undefined;
+    vi.spyOn(red.match, 'submitMove').mockImplementationOnce(async (input) => {
+      vi.spyOn(bus, 'publish').mockImplementationOnce((event) => (heldBroadcast = event));
+      await submitMove({ ...input, from: { file: 1, rank: 0 }, to: { file: 2, rank: 2 } });
+      throw new ApiRequestError({
+        code: 'STALE_STATE',
+        message: 'stale',
+        details: { moveId: input.moveId, snapshot: await red.match.joinMatch(matchId) },
+      });
+    });
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await screen.findByRole('alert');
+    expect(piece(/Mã Đỏ tại cột 3, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+
+    act(() => bus.publish(heldBroadcast!));
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
+  it('says it is checking again when the move gets no answer, as it may have been played', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const submitMove = red.match.submitMove.bind(red.match);
+    vi.spyOn(red.match, 'submitMove').mockImplementationOnce(async (input) => {
+      await submitMove(input);
+      throw new ApiRequestError({ code: 'TIMEOUT', message: 'no answer' });
+    });
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await screen.findByText('Mất kết nối, đang kiểm tra lại…');
+    expect(screen.queryByText('Nước đi không được ghi nhận')).toBeNull();
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
+  it('rolls back and resyncs when the move cannot reach the server', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    vi.spyOn(red.match, 'submitMove').mockRejectedValueOnce(
+      new ApiRequestError({ code: 'NETWORK_ERROR', message: 'down' }),
+    );
+    const join = vi.spyOn(red.match, 'joinMatch');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Không gửi được nước đi');
+    expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+    await waitFor(() => expect(join).toHaveBeenCalled());
   });
 
   it('keeps the move count when a move is rejected mid-game', async () => {

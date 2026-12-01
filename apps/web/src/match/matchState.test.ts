@@ -30,6 +30,7 @@ function snapshot(overrides: Partial<MatchSnapshot> = {}): MatchSnapshot {
     stateHash: stateHash(parseFen(INITIAL_FEN)),
     checkState: 'NONE',
     lastMove: null,
+    ply: 0,
     clocks: { redMs: 600_000, blackMs: 600_000 },
     serverTime: '2026-11-29T00:00:00.000Z',
     result: null,
@@ -72,22 +73,10 @@ describe('stateFromSnapshot', () => {
     expect(state.lastMoveIsLive).toBe(false);
 
     const reloaded = stateFromSnapshot(
-      snapshot({ version: 3, lastMove: { from: CANNON_FROM, to: CANNON_TO } }),
+      snapshot({ version: 4, ply: 3, lastMove: { from: CANNON_FROM, to: CANNON_TO } }),
     )!;
     expect(reloaded.lastMoveIsLive).toBe(false);
-    expect(reloaded.ply).toBeNull();
-  });
-
-  it('keeps the move count for a snapshot at the same version, e.g. after a rejection', () => {
-    const update = applyMoveAccepted(start(), cannonMove());
-    if (update.kind !== 'applied') throw new Error('expected applied');
-    const lastMove = { from: CANNON_FROM, to: CANNON_TO };
-    const { fen, stateHash: hash } = cannonMove();
-    const same = snapshot({ version: 1, turn: 'BLACK', fen, stateHash: hash, lastMove });
-
-    expect(stateFromSnapshot(same, update.state)!.ply).toBe(1);
-    expect(stateFromSnapshot({ ...same, version: 2 }, update.state)!.ply).toBeNull();
-    expect(stateFromSnapshot({ ...same, matchId: 'other' }, update.state)!.ply).toBeNull();
+    expect(reloaded.ply).toBe(3);
   });
 
   it('returns null for a board it cannot read', () => {
