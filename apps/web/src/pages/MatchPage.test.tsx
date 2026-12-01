@@ -272,6 +272,50 @@ describe('MatchPage', () => {
     expect(screen.getByText('1 nước đi')).toBeTruthy();
   });
 
+  it('keeps the move count when the STALE_STATE snapshot beats the broadcast', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const submitMove = red.match.submitMove.bind(red.match);
+    let heldBroadcast: MockEvent | undefined;
+    vi.spyOn(red.match, 'submitMove').mockImplementationOnce(async (input) => {
+      vi.spyOn(bus, 'publish').mockImplementationOnce((event) => (heldBroadcast = event));
+      await submitMove({ ...input, from: { file: 1, rank: 0 }, to: { file: 2, rank: 2 } });
+      throw new ApiRequestError({
+        code: 'STALE_STATE',
+        message: 'stale',
+        details: { moveId: input.moveId, snapshot: await red.match.joinMatch(matchId) },
+      });
+    });
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await screen.findByRole('alert');
+    expect(piece(/Mã Đỏ tại cột 3, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+
+    act(() => bus.publish(heldBroadcast!));
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
+  it('says it is checking again when the move gets no answer, as it may have been played', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const submitMove = red.match.submitMove.bind(red.match);
+    vi.spyOn(red.match, 'submitMove').mockImplementationOnce(async (input) => {
+      await submitMove(input);
+      throw new ApiRequestError({ code: 'TIMEOUT', message: 'no answer' });
+    });
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await screen.findByText('Mất kết nối, đang kiểm tra lại…');
+    expect(screen.queryByText('Nước đi không được ghi nhận')).toBeNull();
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
   it('rolls back and resyncs when the move cannot reach the server', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);

@@ -29,8 +29,7 @@ export interface MatchState {
   lastMove: LastMove | null;
   /** True when lastMove came from a live MoveAccepted, so the board may animate it. */
   lastMoveIsLive: boolean;
-  /** Null after a reload into a running match: the snapshot carries no move count. */
-  ply: number | null;
+  ply: number;
   clocks: ClockState;
   result: MatchResult | null;
 }
@@ -42,17 +41,10 @@ export type MoveUpdate =
   /** The local board would not match the server's hash; reload the snapshot (NFR-06). */
   | { kind: 'resync' };
 
-/**
- * Null when the snapshot's board cannot be read. `current` keeps the move count when the
- * snapshot is at the same version, e.g. the one a move rejection carries.
- */
-export function stateFromSnapshot(
-  snapshot: MatchSnapshot,
-  current: MatchState | null = null,
-): MatchState | null {
+/** Null when the snapshot's board cannot be read. */
+export function stateFromSnapshot(snapshot: MatchSnapshot): MatchState | null {
   const { position } = positionFromServer(snapshot);
   if (!position) return null;
-  const sameVersion = current?.matchId === snapshot.matchId && current.version === snapshot.version;
   return {
     matchId: snapshot.matchId,
     mode: snapshot.mode,
@@ -64,7 +56,7 @@ export function stateFromSnapshot(
     checkState: snapshot.checkState,
     lastMove: snapshot.lastMove,
     lastMoveIsLive: false,
-    ply: sameVersion ? current.ply : snapshot.lastMove ? null : 0,
+    ply: snapshot.ply,
     clocks: snapshot.clocks,
     result: snapshot.result,
   };

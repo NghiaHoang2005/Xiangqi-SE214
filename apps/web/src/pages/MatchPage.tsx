@@ -29,7 +29,7 @@ import {
   stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
-import { Button, useOptionalToast } from '../components/ui';
+import { Button, useOptionalToast, type ToastItem } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
@@ -69,15 +69,28 @@ const MOVE_REJECTED_MESSAGE: Partial<Record<string, string>> = {
   [ErrorCode.NOT_YOUR_TURN]: 'Chưa đến lượt bạn. Quân cờ đã được đưa về vị trí cũ.',
   [ErrorCode.STALE_STATE]:
     'Bàn cờ đã thay đổi trước khi nước đi tới máy chủ. Đã cập nhật trạng thái mới nhất.',
-  [ErrorCode.GAME_FINISHED]: 'Ván đấu đã kết thúc. Nước đi không được ghi nhận.',
+  [ErrorCode.GAME_FINISHED]: 'Ván đấu đã kết thúc.',
 };
 
-function moveFailureMessage(err: unknown): string {
+const MOVE_NOT_RECORDED = 'Nước đi không được ghi nhận';
+
+function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
   const code = err instanceof ApiRequestError ? err.error.code : null;
-  return (
-    (code && MOVE_REJECTED_MESSAGE[code]) ??
-    'Không gửi được nước đi. Đang đồng bộ lại bàn cờ với máy chủ.'
-  );
+  const rejected = code && MOVE_REJECTED_MESSAGE[code];
+  if (rejected) return { title: MOVE_NOT_RECORDED, message: rejected, variant: 'error' };
+  // The move was sent but not answered, so the server may have committed it.
+  if (code === null || code === 'TIMEOUT') {
+    return {
+      title: 'Mất kết nối, đang kiểm tra lại…',
+      message: 'Máy chủ chưa phản hồi. Bàn cờ sẽ hiện đúng trạng thái sau khi đồng bộ lại.',
+      variant: 'warning',
+    };
+  }
+  return {
+    title: MOVE_NOT_RECORDED,
+    message: 'Không gửi được nước đi. Đang đồng bộ lại bàn cờ với máy chủ.',
+    variant: 'error',
+  };
 }
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
@@ -173,7 +186,7 @@ export function MatchPage() {
   const acceptSnapshot = useCallback(
     (snapshot: MatchSnapshot) => {
       if (!shouldReplaceWith(matchRef.current, snapshot)) return;
-      const next = stateFromSnapshot(snapshot, matchRef.current);
+      const next = stateFromSnapshot(snapshot);
       if (!next) {
         setFailure(UNREADABLE_STATE);
         return;
@@ -263,11 +276,7 @@ export function MatchPage() {
       } else {
         resync();
       }
-      toast?.show({
-        title: 'Nước đi không được ghi nhận',
-        message: moveFailureMessage(err),
-        variant: 'error',
-      });
+      toast?.show(moveFailureToast(err));
     } finally {
       setPending(null);
     }
@@ -407,7 +416,7 @@ export function MatchPage() {
           <section className="match-side-card">
             <div className="match-side-head">
               <h2 className="match-side-title">Biên Bản Ván Đấu</h2>
-              {match.ply !== null && <span className="match-side-tag">{match.ply} nước đi</span>}
+              <span className="match-side-tag">{match.ply} nước đi</span>
             </div>
             {match.ply === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
