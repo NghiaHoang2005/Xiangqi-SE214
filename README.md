@@ -66,6 +66,8 @@ Database commands (Prisma, in `apps/server`): `pnpm db:migrate` applies migratio
 
 Server tests that need PostgreSQL read `TEST_DATABASE_URL` and **wipe that database**. Without it they are skipped; CI always runs them.
 
+Rules coverage includes all `packages/rules/src/**/*.ts` files, including unimported source, except tests and test helpers. Run `pnpm --filter @xiangqi/shared build` first, then `pnpm --filter @xiangqi/rules test:coverage`. The command and CI fail when overall line coverage is below 80%; no per-file or other coverage thresholds are enforced.
+
 ## Workflow
 
 - One branch per Jira **sub-task**, named with that sub-task's key: `feature/SCRUM-<number>-<short-description>`; bug fixes use `fix/SCRUM-<number>-...`. Use the Jira key (e.g. `SCRUM-133`), not the `US-xx` label in the story title. Put the same key in the PR title.

@@ -45,3 +45,5 @@ jobs:
         run: pnpm typecheck
       - name: Test
         run: pnpm test
+      - name: Rules coverage
+        run: pnpm --filter @xiangqi/rules test:coverage
