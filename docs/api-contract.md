@@ -108,7 +108,9 @@ socket gets the match events and the state after a reload.
 - Also works on a finished match: `status: 'FINISHED'` and `result` set.
 
 `MatchSnapshot`: `matchId, mode, version, status, timeControl, players, turn, fen, stateHash,
-checkState, lastMove, clocks, serverTime, result`. `result` is `{ winner, endReason }`, null while
+checkState, lastMove, ply, clocks, serverTime, result`. `ply` is the number of moves played (the
+`ply` of `lastMove`, 0 before the first move); `version` also counts the end of the match, so the
+client cannot derive the move count from it. `result` is `{ winner, endReason }`, null while
 in progress. The client finds its side by comparing its `guestId` with `players`.
 
 ### Moving — `SubmitMove`

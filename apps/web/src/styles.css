@@ -1304,6 +1304,26 @@ a:focus-visible {
   filter: brightness(1.05);
 }
 
+/* CSS px in an SVG transform are user units, so the offsets match the board geometry. */
+.board-piece-arrive {
+  animation: board-piece-slide 220ms ease-out;
+}
+
+@keyframes board-piece-slide {
+  from {
+    transform: translate(var(--move-dx), var(--move-dy));
+  }
+  to {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-piece-arrive {
+    animation: none;
+  }
+}
+
 .legal-move-indicator,
 .legal-capture-ring {
   transition: opacity 0.12s ease-out;

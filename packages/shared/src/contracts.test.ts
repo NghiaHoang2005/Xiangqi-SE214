@@ -77,6 +77,7 @@ describe('isMoveRejection', () => {
     stateHash: 'hash',
     checkState: 'NONE',
     lastMove: null,
+    ply: 0,
     clocks: { redMs: 1, blackMs: 2 },
     serverTime: '2026-11-28T00:00:00.000Z',
     result: null,

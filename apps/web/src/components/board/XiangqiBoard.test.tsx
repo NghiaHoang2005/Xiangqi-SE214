@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createInitialPosition, setPiece } from '@xiangqi/rules';
 import { XiangqiBoard, squareToScreen, screenToSquare } from './XiangqiBoard';
 
 afterEach(cleanup);
@@ -192,5 +193,25 @@ describe('XiangqiBoard', () => {
     );
     expect(flippedCaptureCircle?.getAttribute('cx')).toBe('297');
     expect(flippedCaptureCircle?.getAttribute('cy')).toBe('375');
+  });
+  it('slides the piece on the last move only when asked to animate it', () => {
+    const lastMove = { from: { file: 1, rank: 0 }, to: { file: 2, rank: 2 } };
+    const start = createInitialPosition().board;
+    const board = setPiece(setPiece(start, lastMove.from, null), lastMove.to, {
+      side: 'RED',
+      type: 'HORSE',
+    });
+    const { container, rerender } = render(<XiangqiBoard board={board} lastMove={lastMove} />);
+    expect(container.querySelector('.board-piece-arrive')).toBeNull();
+    expect(screen.getByTestId('last-move-origin').getAttribute('cx')).toBe('63');
+
+    rerender(
+      <XiangqiBoard board={board} lastMove={lastMove} animateLastMove orientation="BLACK" />,
+    );
+    const arriving = container.querySelector<SVGGElement>('.board-piece-arrive');
+    expect(arriving).not.toBeNull();
+    // BLACK orientation mirrors the board, so the offset is mirrored too.
+    expect(arriving!.style.getPropertyValue('--move-dx')).toBe('39px');
+    expect(arriving!.style.getPropertyValue('--move-dy')).toBe('-78px');
   });
 });

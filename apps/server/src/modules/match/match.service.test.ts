@@ -103,6 +103,7 @@ describe('MatchService SubmitMove', () => {
               stateHash: stateHash(match.snapshot as unknown as Position),
               checkState: 'NONE',
               lastMove: null,
+              ply: 0,
               clocks: { redMs: 600_000, blackMs: 600_000 },
               serverTime: expect.any(String),
               result: code === 'GAME_FINISHED' ? { winner: 'BLACK', endReason: 'RESIGN' } : null,
@@ -122,6 +123,7 @@ describe('MatchService SubmitMove', () => {
     request.version = 9;
     const lastMove = { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } };
     tx.move.findFirst.mockResolvedValue({
+      ply: 7,
       fromSquare: lastMove.from,
       toSquare: lastMove.to,
       checkState: 'CHECK',
@@ -143,7 +145,7 @@ describe('MatchService SubmitMove', () => {
     });
     await expect(service.submitMove(match.redGuestId!, request)).rejects.toMatchObject({
       code: 'STALE_STATE',
-      details: { snapshot: { version: 0, turn: 'RED', lastMove, checkState: 'CHECK' } },
+      details: { snapshot: { version: 0, turn: 'RED', lastMove, ply: 7, checkState: 'CHECK' } },
     });
     expect(transaction).toHaveBeenCalledTimes(1);
   });

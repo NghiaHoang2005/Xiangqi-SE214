@@ -16,6 +16,9 @@ const SERVER_DIR = join(__dirname, '..', '..');
  * also prove the migrations work. Returns a client connected to that database.
  */
 export async function resetTestDatabase(): Promise<PrismaClient> {
+  // Run Prisma directly so Windows does not need to execute a pnpm shell shim.
+  // Resolve the CLI file itself: since Prisma 6.19 the package's "." export points at
+  // build/types.js, which is not shipped, so require.resolve('prisma') fails.
   execFileSync(
     process.execPath,
     [
