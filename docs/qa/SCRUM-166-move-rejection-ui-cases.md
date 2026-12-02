@@ -7,15 +7,36 @@ Bộ ca kiểm tra hành vi giao diện (`MatchPage` / `XiangqiBoard` / `Toast`)
 
 Danh sách chi tiết từng ca kiểm thử nằm trong [SCRUM-166-move-rejection-ui-cases.csv](SCRUM-166-move-rejection-ui-cases.csv).
 
-## Tình trạng thực thi hiện tại
+## Kết quả thực thi
 
-- **Trạng thái:** `Not run` (chưa thể chạy kiểm thử UI thực tế trên `MatchPage`).
-- **Lý do chặn:** Sub-task **SCRUM-165** (`[FE] Rollback + toast lỗi`) và **SCRUM-164** (`[BE] MoveRejected + snapshot chuẩn`) chưa được tích hợp vào `apps/web/src/pages/MatchPage.tsx` (hiện `MatchPage` mới chạy nước đi cục bộ, chưa gọi `SubmitMove` và chưa xử lý `MoveRejected`).
-- Khi **SCRUM-165** hoàn tất và merge vào `main`, thực thi toàn bộ các ca trong CSV trên cả chế độ mock (`xq.mock.rejectNextMove`) và chế độ realtime (`Socket.IO`), cập nhật cột `actual`, `ui_status` và đính kèm bằng chứng.
+Chạy ngày 02/12/2026 trên `main` sau khi merge **SCRUM-165** (PR #43), web ở chế độ mock
+(`VITE_USE_MOCK=true`), Chrome, hai tab cùng trình duyệt làm hai kỳ thủ (Đỏ và Đen).
+
+| Kết quả          | Số ca | Mã ca                                                                        |
+| ---------------- | ----: | ---------------------------------------------------------------------------- |
+| Pass             |    12 | ILL-01..03, TURN-01..02, STALE-01, STALE-03, FIN-01..02, NET-03, A11Y-01..02 |
+| Pass (unit test) |     2 | NET-01, NET-02                                                               |
+| Partial          |     1 | STALE-02                                                                     |
+| Fail             |     0 |                                                                              |
+
+- **NET-01, NET-02:** mock chạy ngay trong trang nên không giả được mất mạng hay timeout ACK;
+  dùng kết quả unit test tương ứng trong `apps/web/src/pages/MatchPage.test.tsx` (đều pass).
+- **STALE-02:** đồng hồ lấy từ snapshot đã có unit test; phần hiển thị "Chiếu!" thuộc
+  US-24 (SCRUM-85), chưa làm nên chưa kiểm được trên giao diện.
+- **STALE-01** và **FIN-01** dùng tình huống thật của mock (tăng `version` của ván, cho đồng hồ
+  Đen còn 1 ms trong `xq.mock.matches`), không ép mã lỗi. Các ca còn lại ép mã lỗi bằng
+  `xq.mock.rejectNextMove`; khi đó snapshot trả về là trạng thái hiện tại của ván.
+- **Chưa chạy với server thật:** SCRUM-164 (`[BE] MoveRejected + snapshot chuẩn`) vẫn đang làm.
+- Ảnh bằng chứng: thư mục [SCRUM-166-evidence](SCRUM-166-evidence/).
+
+**Quan sát ngoài phạm vi US-22** (không tính là lỗi của story này):
+
+- Sau khi ván kết thúc (FIN-01), thanh trên vẫn ghi "Lượt đi: Phe Đen" và chưa có thông báo
+  thắng/thua; phần màn hình kết quả thuộc story kết thúc ván.
 
 ## Quy ước & cách thực hiện kiểm thử
 
-1. **Môi trường:** `apps/web` chạy chế độ mock (`VITE_USE_MOCK=true` hoặc mặc định dev) hoặc kết nối server thật.
+1. **Môi trường:** `apps/web` chạy chế độ mock (`VITE_USE_MOCK=true pnpm --filter @xiangqi/web dev`) hoặc kết nối server thật. Tạo phòng ở tab 1, mở liên kết mời ở tab 2 cùng trình duyệt để có hai kỳ thủ.
 2. **Cách kích hoạt ca từ chối ở chế độ mock:**
    - Mở trận đấu `/match/:matchId` (ví dụ sau khi tạo phòng và vào bàn).
    - Trước khi thực hiện nước đi cần test, đặt `localStorage.setItem('xq.mock.rejectNextMove', '<ERROR_CODE>')` (ví dụ `'STALE_STATE'`, `'MOVE_ILLEGAL'`, `'NOT_YOUR_TURN'`, `'GAME_FINISHED'`).
