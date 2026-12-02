@@ -24,6 +24,8 @@ export interface XiangqiBoardProps {
   legalMoves?: readonly Square[];
   /** Last executed move to highlight */
   lastMove?: { from: Square; to: Square } | null;
+  /** Slide the piece on `lastMove.to` in from `lastMove.from`; off for a move loaded from a snapshot. */
+  animateLastMove?: boolean;
   /** Callback when any intersection square is clicked */
   onSquareClick?: (square: Square) => void;
   /** Callback when a piece is clicked */
@@ -131,6 +133,7 @@ export function XiangqiBoard({
   selectedSquare,
   legalMoves = [],
   lastMove,
+  animateLastMove = false,
   onSquareClick,
   onPieceClick,
   className = '',
@@ -234,7 +237,7 @@ export function XiangqiBoard({
         }, hàng ${rank + 1}`;
         const pieceAriaLabel = isCaptureTarget ? `${baseLabel}, có thể ăn` : baseLabel;
 
-        pieceNodes.push(
+        const token = (
           <PieceToken
             key={`piece-${file}-${rank}-${piece.side}-${piece.type}`}
             piece={piece}
@@ -247,8 +250,29 @@ export function XiangqiBoard({
             isCaptureTarget={isCaptureTarget}
             onClick={onPieceClick || onSquareClick ? handlePieceClick : undefined}
             ariaLabel={pieceAriaLabel}
-          />,
+          />
         );
+
+        if (animateLastMove && lastMove && isSameSquare(lastMove.to, square)) {
+          const origin = squareToScreen(lastMove.from, orientation);
+          // Keyed by the move so a new move remounts the group and replays the animation.
+          pieceNodes.push(
+            <g
+              key={`arrive-${squareKey(lastMove.from)}-${squareKey(lastMove.to)}-${piece.side}-${piece.type}`}
+              className="board-piece-arrive"
+              style={
+                {
+                  '--move-dx': `${origin.cx - cx}px`,
+                  '--move-dy': `${origin.cy - cy}px`,
+                } as CSSProperties
+              }
+            >
+              {token}
+            </g>,
+          );
+        } else {
+          pieceNodes.push(token);
+        }
       }
     }
   }
@@ -467,6 +491,25 @@ export function XiangqiBoard({
             漢 界
           </text>
         </g>
+
+        {lastMove &&
+          (() => {
+            const { cx, cy } = squareToScreen(lastMove.from, orientation);
+            return (
+              <circle
+                className="last-move-origin"
+                data-testid="last-move-origin"
+                cx={cx}
+                cy={cy}
+                r={9}
+                fill="rgba(234, 179, 8, 0.18)"
+                stroke="#eab308"
+                strokeWidth="1.5"
+                strokeDasharray="3 1.5"
+                pointerEvents="none"
+              />
+            );
+          })()}
 
         {/* Selected square highlight underneath pieces */}
         {selectedSquare &&

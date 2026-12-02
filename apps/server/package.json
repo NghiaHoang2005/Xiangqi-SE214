@@ -17,28 +17,28 @@
     "db:studio": "node scripts/prisma.mjs studio"
   },
   "dependencies": {
-    "@nestjs/common": "10.4.15",
-    "@nestjs/core": "10.4.15",
-    "@nestjs/platform-express": "10.4.15",
-    "@nestjs/platform-socket.io": "10.4.15",
-    "@nestjs/websockets": "10.4.15",
-    "@prisma/client": "6.1.0",
+    "@nestjs/common": "10.4.22",
+    "@nestjs/core": "10.4.22",
+    "@nestjs/platform-express": "10.4.22",
+    "@nestjs/platform-socket.io": "10.4.22",
+    "@nestjs/websockets": "10.4.22",
+    "@prisma/client": "6.19.3",
     "@xiangqi/rules": "workspace:*",
     "@xiangqi/shared": "workspace:*",
-    "prisma": "6.1.0",
+    "prisma": "6.19.3",
     "reflect-metadata": "0.2.2",
-    "rxjs": "7.8.1",
-    "socket.io": "4.8.1"
+    "rxjs": "7.8.2",
+    "socket.io": "4.8.4"
   },
   "devDependencies": {
     "@nestjs/cli": "10.4.9",
-    "@nestjs/testing": "10.4.15",
-    "@swc/core": "1.10.1",
-    "@types/express": "5.0.0",
-    "@types/node": "22.10.2",
-    "socket.io-client": "4.8.1",
-    "typescript": "5.7.2",
-    "unplugin-swc": "1.5.1",
-    "vitest": "2.1.8"
+    "@nestjs/testing": "10.4.22",
+    "@swc/core": "1.16.22",
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.7",
+    "socket.io-client": "4.8.4",
+    "typescript": "5.9.3",
+    "unplugin-swc": "1.6.0",
+    "vitest": "2.1.9"
   }
 }

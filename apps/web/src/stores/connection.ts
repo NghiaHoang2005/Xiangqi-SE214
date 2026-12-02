@@ -1,11 +1,7 @@
 import { create } from 'zustand';
 
 export type ConnectionStatus =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected';
+  'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
 interface ConnectionState {
   status: ConnectionStatus;
