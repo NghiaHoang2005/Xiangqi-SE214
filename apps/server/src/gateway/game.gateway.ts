@@ -22,10 +22,13 @@ import {
   type PingResult,
   type RequestEnvelope,
   type RoomView,
+  type SubmitMoveRequest,
+  type MoveAcceptedPayload,
 } from '@xiangqi/shared';
 import type { Server, Socket } from 'socket.io';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
+import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 
 function socketRoomName(roomId: string): string {
@@ -58,6 +61,7 @@ export class GameGateway
   constructor(
     private readonly guestSessions: GuestSessionService,
     private readonly rooms: RoomService,
+    private readonly matches: MatchService,
   ) {}
 
   afterInit(server: Server): void {
@@ -151,6 +155,18 @@ export class GameGateway
       await client.join(socketRoomName(room.roomId));
       if (changed) this.queueRoomEvents(room, started);
       return room;
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.SubmitMove)
+  submitMove(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: SubmitMoveRequest | undefined,
+  ): Promise<Ack<MoveAcceptedPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      const result = await this.matches.submitMove(guest.guestId, payload);
+      return result.payload;
     });
   }
 

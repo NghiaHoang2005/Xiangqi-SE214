@@ -15,7 +15,7 @@ import { PrismaService } from '../../database/prisma.service';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-/** A SubmitMove as the gateway received it. The caller has already checked the seat. */
+/** A SubmitMove as the gateway received it. The caller supplies seat authorization. */
 export interface MoveSubmission {
   moveId: string;
   actorType: ActorType;
@@ -105,14 +105,18 @@ export class MatchRepository {
    *
    * Refusals are returned, not thrown, so a match that `decide` finishes is stored with them.
    * A retry with a committed moveId returns that move even after the match moved on or ended.
+   * `authorize` runs under the lock before any replay or rejection can disclose match state.
    */
   async commitMove(
     matchId: string,
     expectedVersion: number,
     submission: MoveSubmission,
     decide: (match: Match) => MoveDecision,
+    authorize?: (match: Match) => void,
   ): Promise<CommitResult> {
     return this.withLockedMatch(matchId, async (tx, match) => {
+      // Authorization also applies to retries and rejections, before exposing stored state.
+      authorize?.(match);
       const existing = await tx.move.findUnique({
         where: { matchId_moveId: { matchId, moveId: submission.moveId } },
       });
