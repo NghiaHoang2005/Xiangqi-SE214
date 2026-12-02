@@ -246,6 +246,7 @@ describe('mock match', () => {
       fen: INITIAL_FEN,
       checkState: 'NONE',
       lastMove: null,
+      ply: 0,
       clocks: { redMs: 600_000, blackMs: 600_000 },
       result: null,
     });
