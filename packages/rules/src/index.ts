@@ -15,6 +15,7 @@ export {
 
 export * from './fen';
 export * from './check';
+export * from './game-end';
 export * from './initial-position';
 export * from './move-generation';
 export * from './legal-moves';
