@@ -1,54 +1,106 @@
-import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { createInitialPosition, type Position } from '@xiangqi/rules';
-import type { ConnectionState, Side, Square, TimeControl } from '@xiangqi/shared';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  ErrorCode,
+  isMoveRejection,
+  squareToIndex,
+  type GameEndedPayload,
+  type GameMode,
+  type MatchSnapshot,
+  type MoveAcceptedPayload,
+  type Side,
+  type Square,
+  type TimeControl,
+} from '@xiangqi/shared';
 import {
   getLegalMovesForSelection,
+  PIECE_CHARACTERS,
+  PIECE_NAMES_VI,
   resolvePieceSelection,
   XiangqiBoard,
 } from '../components/board';
-import { isSideToMoveInCheck, otherSide, tryLocalMove } from '../match/clientRules';
-import { Button } from '../components/ui';
+import { otherSide, tryLocalMove, type LocalMove } from '../match/clientRules';
+import {
+  applyGameEnded,
+  applyMoveAccepted,
+  missingPieces,
+  shouldReplaceWith,
+  sideOf,
+  stateFromSnapshot,
+  type MatchState,
+} from '../match/matchState';
+import { Button, useOptionalToast, type ToastItem } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
+import { ApiRequestError } from '../lib/errors';
+import { paths } from '../routes';
+import { getServices } from '../services';
+import { withSession } from '../session/bootstrap';
+import { useConnectionStore } from '../stores/connection';
+import { useSessionStore } from '../stores/session';
 
-interface SeatView {
-  name: string;
-  side: Side;
-  connectionState: ConnectionState;
-  clockMs: number;
-  capturedPieces: CapturedPiece[];
+interface MatchFailure {
+  message: string;
+  retryable: boolean;
 }
 
-interface MatchView {
-  /** The side of the guest looking at this screen; decides "you" vs "opponent". */
-  mySide: Side;
-  timeControl: TimeControl;
-  seats: Record<Side, SeatView>;
-  moveCount: number;
+const UNREADABLE_STATE: MatchFailure = {
+  message: 'Không đọc được trạng thái ván đấu. Vui lòng thử lại.',
+  retryable: true,
+};
+
+function matchFailure(err: unknown): MatchFailure {
+  const code = err instanceof ApiRequestError ? err.error.code : null;
+  switch (code) {
+    case ErrorCode.NOT_FOUND:
+      return { message: 'Không tìm thấy ván đấu.', retryable: false };
+    case ErrorCode.ACCESS_DENIED:
+      return { message: 'Bạn không phải người chơi của ván đấu này.', retryable: false };
+    case 'NETWORK_ERROR':
+    case 'TIMEOUT':
+      return { message: 'Không kết nối được máy chủ. Vui lòng thử lại.', retryable: true };
+    default:
+      return { message: 'Không tải được ván đấu. Vui lòng thử lại.', retryable: true };
+  }
 }
 
-/**
- * Start-of-game preview shown until the match state is wired in (MatchStarted / sync).
- * Only values a real match would have at move 0: no Elo, stats or captures yet.
- */
-function previewMatch(): MatchView {
-  const timeControl: TimeControl = { initialMinutes: 10, incrementSeconds: 5 };
-  const clockMs = timeControl.initialMinutes * 60_000;
-  const seat = (side: Side, name: string): SeatView => ({
-    name,
-    side,
-    connectionState: 'CONNECTED',
-    clockMs,
-    capturedPieces: [],
-  });
+const MOVE_REJECTED_MESSAGE: Partial<Record<string, string>> = {
+  [ErrorCode.MOVE_ILLEGAL]: 'Nước đi không hợp lệ. Quân cờ đã được đưa về vị trí cũ.',
+  [ErrorCode.NOT_YOUR_TURN]: 'Chưa đến lượt bạn. Quân cờ đã được đưa về vị trí cũ.',
+  [ErrorCode.STALE_STATE]:
+    'Bàn cờ đã thay đổi trước khi nước đi tới máy chủ. Đã cập nhật trạng thái mới nhất.',
+  [ErrorCode.GAME_FINISHED]: 'Ván đấu đã kết thúc.',
+};
+
+const MOVE_NOT_RECORDED = 'Nước đi không được ghi nhận';
+
+function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
+  const code = err instanceof ApiRequestError ? err.error.code : null;
+  const rejected = code && MOVE_REJECTED_MESSAGE[code];
+  if (rejected) return { title: MOVE_NOT_RECORDED, message: rejected, variant: 'error' };
+  // The move was sent but not answered, so the server may have committed it.
+  if (code === null || code === 'TIMEOUT') {
+    return {
+      title: 'Mất kết nối, đang kiểm tra lại…',
+      message: 'Máy chủ chưa phản hồi. Bàn cờ sẽ hiện đúng trạng thái sau khi đồng bộ lại.',
+      variant: 'warning',
+    };
+  }
   return {
-    mySide: 'RED',
-    timeControl,
-    seats: { RED: seat('RED', 'Bạn'), BLACK: seat('BLACK', 'Kỳ thủ Đen') },
-    moveCount: 0,
+    title: MOVE_NOT_RECORDED,
+    message: 'Không gửi được nước đi. Đang đồng bộ lại bàn cờ với máy chủ.',
+    variant: 'error',
   };
 }
+
+const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
+const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
+
+const MODE_LABEL: Record<GameMode, string> = {
+  PVP: 'Phòng riêng',
+  PVE: 'Chơi với máy',
+  PVP_RANKED: 'Đấu xếp hạng',
+};
 
 function formatClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
@@ -63,82 +115,259 @@ function timeControlText({ initialMinutes, incrementSeconds }: TimeControl): str
     : `${initialMinutes} phút, không cộng giờ`;
 }
 
+const squareText = (sq: Square) => `cột ${sq.file + 1}, hàng ${sq.rank + 1}`;
+
+function lastMoveAnnouncement(match: MatchState): string {
+  if (!match.lastMove || !match.lastMoveIsLive) return '';
+  const { from, to } = match.lastMove;
+  const piece = match.position.board[squareToIndex(to)];
+  if (!piece) return '';
+  return `${PIECE_NAMES_VI[piece.side][piece.type]} đi từ ${squareText(from)} đến ${squareText(to)}.`;
+}
+
 /**
- * Match screen — US-16: turn/opponent panels (SCRUM-152) and the 9×10 board with
- * perspective flip (SCRUM-151).
+ * Match screen. Own moves are drawn as pending until the server answers: a MoveAccepted
+ * (Ack or broadcast) replaces them, a rejection drops them and restores the server snapshot
+ * (US-21, US-22).
  */
 export function MatchPage() {
   const { matchId = '' } = useParams();
-  const [match] = useState(previewMatch);
-  const [position, setPosition] = useState<Position>(createInitialPosition);
-  const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
-  const [moveCount, setMoveCount] = useState(match.moveCount);
-  const [bottomSide, setBottomSide] = useState<Side>(match.mySide);
-  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
-  const { board, turn: currentTurn } = position;
-  const inCheck = useMemo(() => isSideToMoveInCheck(position), [position]);
+  const navigate = useNavigate();
+  const toast = useOptionalToast();
+  const sessionReady = useSessionStore((s) => s.status === 'ready');
+  const guestId = useSessionStore((s) => s.session?.guestId);
+  const connected = useConnectionStore((s) => s.status === 'connected');
 
-  const effectiveSelectedSquare = currentTurn === match.mySide ? selectedSquare : null;
+  const [match, setMatch] = useState<MatchState | null>(null);
+  const matchRef = useRef<MatchState | null>(null);
+  // Events that beat the JoinMatch Ack; applied on top of the snapshot.
+  const earlyMoveRef = useRef<MoveAcceptedPayload | null>(null);
+  const earlyEndRef = useRef<GameEndedPayload | null>(null);
+  const [failure, setFailure] = useState<MatchFailure | null>(null);
+  const [syncRound, setSyncRound] = useState(0);
+  // Shown only while the server is still at `version`; any newer state supersedes it.
+  const [pending, setPending] = useState<{ move: LocalMove; version: number } | null>(null);
+  const [flipped, setFlipped] = useState(false);
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+
+  const commit = useCallback((next: MatchState) => {
+    matchRef.current = next;
+    setMatch(next);
+  }, []);
+
+  const resync = useCallback(() => setSyncRound((n) => n + 1), []);
+
+  const acceptMove = useCallback(
+    (move: MoveAcceptedPayload) => {
+      const current = matchRef.current;
+      if (!current || current.matchId !== move.matchId) {
+        if (move.version > (earlyMoveRef.current?.version ?? -1)) earlyMoveRef.current = move;
+        return;
+      }
+      const update = applyMoveAccepted(current, move);
+      if (update.kind === 'applied') commit(update.state);
+      else if (update.kind === 'resync') resync();
+    },
+    [commit, resync],
+  );
+
+  const acceptGameEnded = useCallback(
+    (end: GameEndedPayload) => {
+      const current = matchRef.current;
+      if (!current || current.matchId !== end.matchId) {
+        earlyEndRef.current = end;
+        return;
+      }
+      commit(applyGameEnded(current, end));
+    },
+    [commit],
+  );
+
+  const acceptSnapshot = useCallback(
+    (snapshot: MatchSnapshot) => {
+      if (!shouldReplaceWith(matchRef.current, snapshot)) return;
+      const next = stateFromSnapshot(snapshot);
+      if (!next) {
+        setFailure(UNREADABLE_STATE);
+        return;
+      }
+      setFailure(null);
+      commit(next);
+      const earlyMove = earlyMoveRef.current;
+      const earlyEnd = earlyEndRef.current;
+      earlyMoveRef.current = null;
+      earlyEndRef.current = null;
+      if (earlyMove) acceptMove(earlyMove);
+      if (earlyEnd) acceptGameEnded(earlyEnd);
+    },
+    [commit, acceptMove, acceptGameEnded],
+  );
+
+  // Subscribed before JoinMatch is sent so no move between the two is lost.
+  useEffect(() => {
+    if (!sessionReady || !connected) return;
+    const service = getServices().match;
+    const offMove = service.onMoveAccepted(matchId, acceptMove);
+    const offEnd = service.onGameEnded(matchId, acceptGameEnded);
+    return () => {
+      offMove();
+      offEnd();
+    };
+  }, [matchId, sessionReady, connected, acceptMove, acceptGameEnded]);
+
+  // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
+  // `connected` turns true (docs/api-contract.md §6), and after a hash mismatch (NFR-06).
+  useEffect(() => {
+    if (!sessionReady || !connected) return;
+    let active = true;
+    withSession(() => getServices().match.joinMatch(matchId))
+      .then((snapshot) => {
+        if (active) acceptSnapshot(snapshot);
+      })
+      .catch((err: unknown) => {
+        // A failed resync keeps the board already on screen.
+        if (active && matchRef.current?.matchId !== matchId) setFailure(matchFailure(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [matchId, sessionReady, connected, syncRound, acceptSnapshot]);
+
+  const mySide = match ? sideOf(match, guestId) : null;
+  const viewSide = mySide ?? 'RED';
+  const bottomSide = flipped ? otherSide(viewSide) : viewSide;
+  const submitting = pending !== null;
+  const pendingMove = pending && pending.version === match?.version ? pending.move : null;
+  const position = pendingMove?.position ?? match?.position;
+  const board = position?.board;
+  const turn = position?.turn ?? 'RED';
+  const canMove =
+    match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
+  const effectiveSelectedSquare = canMove ? selectedSquare : null;
 
   const legalMoves = useMemo(
     () =>
-      getLegalMovesForSelection({
-        board,
-        turn: currentTurn,
-        mySide: match.mySide,
-        selectedSquare: effectiveSelectedSquare,
-      }),
-    [board, currentTurn, match.mySide, effectiveSelectedSquare],
+      board && mySide
+        ? getLegalMovesForSelection({
+            board,
+            turn,
+            mySide,
+            selectedSquare: effectiveSelectedSquare,
+          })
+        : [],
+    [board, turn, mySide, effectiveSelectedSquare],
   );
 
-  // Until SubmitMove is wired (US-20), the move is only applied locally and captures are not tracked.
+  async function submit(move: LocalMove, version: number) {
+    const { from, to } = move;
+    // Made once, so the session-renewal retry in withSession resends the same move (UC-06 E3).
+    const moveId = crypto.randomUUID();
+    setPending({ move, version });
+    setSelectedSquare(null);
+    try {
+      acceptMove(
+        await withSession(() =>
+          getServices().match.submitMove({ matchId, moveId, version, from, to }),
+        ),
+      );
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError && isMoveRejection(err.error)) {
+        acceptSnapshot(err.error.details.snapshot);
+      } else {
+        resync();
+      }
+      toast?.show(moveFailureToast(err));
+    } finally {
+      setPending(null);
+    }
+  }
+
   const handleSquareClick = (sq: Square) => {
+    if (!match || !mySide || !canMove) return;
     const move = effectiveSelectedSquare
-      ? tryLocalMove(position, match.mySide, effectiveSelectedSquare, sq)
+      ? tryLocalMove(match.position, mySide, effectiveSelectedSquare, sq)
       : null;
     if (move) {
-      setPosition(move.position);
-      setLastMove({ from: move.from, to: move.to });
-      setMoveCount((n) => n + 1);
-      setSelectedSquare(null);
+      void submit(move, match.version);
       return;
     }
     setSelectedSquare((prev) =>
       resolvePieceSelection({
-        board,
-        turn: currentTurn,
-        mySide: match.mySide,
+        board: match.position.board,
+        turn,
+        mySide,
         selectedSquare: prev,
         clickedSquare: sq,
       }),
     );
   };
 
-  const flipBoard = () => setBottomSide(otherSide);
+  const flipBoard = () => setFlipped((f) => !f);
+
+  if (!match) {
+    return (
+      <section className="page room-join" aria-busy={failure ? undefined : 'true'}>
+        <h1>Bàn đấu</h1>
+        {failure ? (
+          <>
+            <p role="alert">{failure.message}</p>
+            <div className="room-join-actions">
+              {failure.retryable && (
+                <Button
+                  onClick={() => {
+                    setFailure(null);
+                    resync();
+                  }}
+                >
+                  Thử lại
+                </Button>
+              )}
+              <Button variant="secondary" onClick={() => navigate(paths.home)}>
+                Về trang chủ
+              </Button>
+            </div>
+          </>
+        ) : (
+          <p className="muted">
+            {sessionReady && connected ? 'Đang tải ván đấu…' : 'Đang kết nối đến máy chủ…'}
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  const shownBoard = pendingMove?.position.board ?? match.position.board;
+  const shownLastMove = pendingMove ?? match.lastMove;
+
   const renderSeat = (side: Side) => {
-    const seat = match.seats[side];
+    const isSelf = side === mySide;
+    const captured: CapturedPiece[] = missingPieces(shownBoard, otherSide(side)).map((piece) => ({
+      label: PIECE_CHARACTERS[piece.side][piece.type],
+      side: piece.side,
+    }));
     return (
       <PlayerPanel
-        name={seat.name}
-        side={seat.side}
-        isSelf={seat.side === match.mySide}
-        isCurrentTurn={currentTurn === seat.side}
-        connectionState={seat.connectionState}
-        clockText={formatClock(seat.clockMs)}
-        capturedPieces={seat.capturedPieces}
+        name={match.players[side].nickname ?? (isSelf ? 'Bạn' : SEAT_FALLBACK_NAME[side])}
+        side={side}
+        isSelf={isSelf}
+        isCurrentTurn={match.status === 'IN_PROGRESS' && turn === side}
+        clockText={formatClock(match.clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        capturedPieces={captured}
       />
     );
   };
 
+  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+
   return (
     <div className="match-page">
-      {/* Keep accessible H1 for router.test.tsx and screen readers */}
       <h1 className="sr-only">Bàn đấu</h1>
 
       <TurnStatusBar
         matchCode={matchId.slice(0, 8)}
-        modeLabel="Phòng riêng"
-        currentTurn={currentTurn}
+        modeLabel={MODE_LABEL[match.mode]}
+        currentTurn={turn}
+        isLive={match.status === 'IN_PROGRESS'}
         onFlipBoard={flipBoard}
       />
 
@@ -146,12 +375,13 @@ export function MatchPage() {
         <div className="match-board-card">
           {renderSeat(otherSide(bottomSide))}
           <XiangqiBoard
-            board={board}
+            board={shownBoard}
             orientation={bottomSide}
-            turn={currentTurn}
+            turn={turn}
             selectedSquare={effectiveSelectedSquare}
             legalMoves={legalMoves}
-            lastMove={lastMove}
+            lastMove={shownLastMove}
+            animateLastMove={pendingMove !== null || match.lastMoveIsLive}
             onSquareClick={handleSquareClick}
           />
           {renderSeat(bottomSide)}
@@ -166,38 +396,32 @@ export function MatchPage() {
             <p className="match-side-desc">Đồng hồ: {timeControlText(match.timeControl)}</p>
             <div className="match-side-meta">
               <span>
-                Lượt hiện tại: <strong>{currentTurn === 'RED' ? 'Phe Đỏ' : 'Phe Đen'}</strong>
+                Lượt hiện tại: <strong>{SIDE_NAME[turn]}</strong>
               </span>
               <span role="status" aria-live="polite">
-                {inCheck && (
-                  <strong>{currentTurn === 'RED' ? 'Phe Đỏ' : 'Phe Đen'} đang bị chiếu</strong>
+                {match.status === 'FINISHED' ? (
+                  <strong>Ván đấu đã kết thúc</strong>
+                ) : submitting ? (
+                  'Đang gửi nước đi…'
+                ) : (
+                  inCheck && <strong>{SIDE_NAME[turn]} đang bị chiếu</strong>
                 )}
               </span>
-              {import.meta.env.DEV && (
-                <button
-                  type="button"
-                  className="match-demo-turn-btn"
-                  onClick={() => {
-                    setPosition((p) => ({ ...p, turn: otherSide(p.turn) }));
-                    setLastMove(null);
-                    setSelectedSquare(null);
-                  }}
-                >
-                  Đổi lượt (demo)
-                </button>
-              )}
             </div>
+            <p className="sr-only" aria-live="polite">
+              {lastMoveAnnouncement(match)}
+            </p>
           </section>
 
           <section className="match-side-card">
             <div className="match-side-head">
               <h2 className="match-side-title">Biên Bản Ván Đấu</h2>
-              <span className="match-side-tag">{moveCount} nước đi</span>
+              <span className="match-side-tag">{match.ply} nước đi</span>
             </div>
-            {moveCount === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
+            {match.ply === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
 
-          {/* Draw offer and resign arrive with US-21/US-22; disabled until then. */}
+          {/* Draw offer and resign are later stories; disabled until then. */}
           <div className="match-actions-row">
             <Button variant="secondary" size="md" className="match-action-btn" disabled>
               Cầu hòa
@@ -213,7 +437,6 @@ export function MatchPage() {
         </aside>
       </div>
 
-      {/* Mobile compact bottom action bar matching Figma Mobile 04. Match */}
       <div className="match-mobile-actions" role="group" aria-label="Thao tác trận đấu">
         <button type="button" className="match-mob-btn" disabled>
           Cầu hòa

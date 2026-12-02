@@ -64,6 +64,8 @@ export interface MatchSnapshot {
   stateHash: string;
   checkState: CheckState;
   lastMove: LastMove | null;
+  /** Moves played so far, i.e. the `ply` of `lastMove`; 0 before the first move. */
+  ply: number;
   /** Both clocks at `serverTime`: the side to move has already been charged for its thinking time. */
   clocks: ClockState;
   serverTime: string;
