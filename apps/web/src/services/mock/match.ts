@@ -145,6 +145,7 @@ function snapshotOf(match: StoredMatch, at: number): MatchSnapshot {
     stateHash: stateHash(parseFen(match.fen)),
     checkState: match.checkState,
     lastMove: match.lastMove && structuredClone(match.lastMove),
+    ply: Object.keys(match.moves).length,
     clocks: liveClocks(match, at),
     serverTime: new Date(at).toISOString(),
     result: match.result && { ...match.result },
