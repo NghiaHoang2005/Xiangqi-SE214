@@ -25,6 +25,9 @@ import {
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { MatchRepository, type MoveDecision } from './match.repository';
+import { ClockService } from '../clock/clock.service';
+import { EventEmitter } from 'node:events';
+import type { GameEndedPayload } from '@xiangqi/shared';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -41,22 +44,59 @@ function square(value: unknown, field: string): Square {
 
 @Injectable()
 export class MatchService {
-  constructor(private readonly repository: MatchRepository) {}
+  readonly timeoutEvents = new EventEmitter();
+
+  constructor(
+    private readonly repository: MatchRepository,
+    private readonly clock: ClockService = new ClockService(),
+  ) {}
+
+  runningMatches() {
+    return this.repository.runningMatches();
+  }
+
+  private publishTimeout(match: Match): void {
+    const payload: GameEndedPayload = {
+      matchId: match.matchId,
+      version: match.version,
+      winner: match.winner,
+      endReason: 'TIMEOUT',
+      clocks: this.clock.remaining(match, match.endedAt!),
+      endedAt: match.endedAt!.toISOString(),
+    };
+    this.timeoutEvents.emit('timeout', payload);
+  }
+
+  async checkTimeout(matchId: string): Promise<void> {
+    const ended = await this.repository.withLockedMatch(matchId, (tx, match) =>
+      this.repository.timeoutLocked(tx, match, this.clock.now()),
+    );
+    if (ended) this.publishTimeout(ended);
+  }
 
   async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
     if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
-    return this.repository.withLockedMatch(matchId, async (tx, match) => {
+    let ended: Match | null = null;
+    const snapshot = await this.repository.withLockedMatch(matchId, async (tx, match) => {
       if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
-      return this.buildSnapshot(tx, match);
+      const now = this.clock.now();
+      ended = await this.repository.timeoutLocked(tx, match, now);
+      return this.buildSnapshot(tx, ended ?? match, now);
     });
+    if (ended) this.publishTimeout(ended);
+    return snapshot;
   }
 
-  private async buildSnapshot(tx: Prisma.TransactionClient, match: Match): Promise<MatchSnapshot> {
+  private async buildSnapshot(
+    tx: Prisma.TransactionClient,
+    match: Match,
+    now: Date,
+  ): Promise<MatchSnapshot> {
     const players = await tx.guestSession.findMany({
       where: {
         guestId: {
@@ -75,7 +115,7 @@ export class MatchService {
       orderBy: { ply: 'desc' },
     });
     const position = match.snapshot as unknown as Position;
-    const clocks = match.clocks as unknown as ClockState;
+    const clocks = this.clock.remaining(match, now);
     return {
       matchId: match.matchId,
       mode: match.mode,
@@ -92,8 +132,7 @@ export class MatchService {
         : null,
       ply: last?.ply ?? 0,
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
-      // Clock charging and increment are owned by SCRUM-167.
-      serverTime: new Date().toISOString(),
+      serverTime: now.toISOString(),
       result:
         match.status === 'FINISHED' && match.endReason
           ? { winner: match.winner, endReason: match.endReason }
@@ -116,17 +155,19 @@ export class MatchService {
       request.matchId,
       request.version,
       { moveId: request.moveId, guestId, actorType: 'HUMAN', from, to },
-      (match) => this.decide(match, guestId, from, to),
+      (match, now) => this.decide(match, guestId, from, to, now),
       (match) => {
         if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
       },
-      async (tx, match) => {
-        snapshot = await this.buildSnapshot(tx, match);
+      async (tx, match, now) => {
+        snapshot = await this.buildSnapshot(tx, match, now);
       },
+      true,
     );
     if (result.status === 'rejected') {
+      if (result.timedOut) this.publishTimeout(result.match);
       throw new DomainException(result.code, undefined, undefined, {
         moveId: request.moveId,
         snapshot: snapshot!,
@@ -173,7 +214,7 @@ export class MatchService {
     };
   }
 
-  private decide(match: Match, guestId: string, from: Square, to: Square): MoveDecision {
+  private decide(match: Match, guestId: string, from: Square, to: Square, now: Date): MoveDecision {
     const side = match.redGuestId === guestId ? 'RED' : 'BLACK';
     if (match.turn !== side) return { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN };
     const position = match.snapshot as unknown as Position;
@@ -204,8 +245,7 @@ export class MatchService {
       stateHash: stateHash(next),
       checkState,
       turn: next.turn,
-      // SCRUM-167 owns elapsed time, increment and the next clock reference instant.
-      clocks: match.clocks!,
+      clocks: { ...this.clock.afterMove(match, now) },
       ...(end ? { end } : {}),
     };
   }

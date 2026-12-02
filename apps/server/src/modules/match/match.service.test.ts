@@ -1,6 +1,6 @@
 import type { Match, PrismaClient } from '@prisma/client';
 import { createInitialPosition, parseFen, stateHash, toFen, type Position } from '@xiangqi/rules';
-import { ErrorCode, type SubmitMoveRequest } from '@xiangqi/shared';
+import { ErrorCode, TIME_CONTROL_PRESETS, type SubmitMoveRequest } from '@xiangqi/shared';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import type { GuestSessionService } from '../auth/guest-session.service';
 import type { RoomService } from '../room/room.service';
 import { MatchRepository } from './match.repository';
 import { MatchService } from './match.service';
+import { ClockService } from '../clock/clock.service';
 
 function fixture() {
   const position = createInitialPosition();
@@ -50,17 +51,122 @@ function fixture() {
       create: vi.fn().mockImplementation(async ({ data }) => ({
         ...data,
         capture: data.capture ?? null,
-        createdAt: new Date('2026-11-29T10:00:05.000Z'),
+        createdAt: data.createdAt,
       })),
     },
   };
   const transaction = vi.fn().mockImplementation(async (work) => work(tx));
-  const repository = new MatchRepository({ $transaction: transaction } as unknown as PrismaClient);
-  const service = new MatchService(repository);
-  return { match, request, tx, transaction, service };
+  const clock = new ClockService();
+  const now = vi.spyOn(clock, 'now').mockReturnValue(new Date('2026-11-29T10:00:00.000Z'));
+  const repository = new MatchRepository(
+    { $transaction: transaction } as unknown as PrismaClient,
+    clock,
+  );
+  const service = new MatchService(repository, clock);
+  return { match, request, tx, transaction, service, now };
 }
 
 describe('MatchService SubmitMove', () => {
+  it.each(TIME_CONTROL_PRESETS)(
+    'charges only the mover and adds the saved increment for %j',
+    async (control) => {
+      const { service, match, request, tx, now } = fixture();
+      const initial = control.initialMinutes * 60_000;
+      match.timeControl = { ...control };
+      match.clocks = {
+        redMs: initial,
+        blackMs: initial,
+        turnStartedAt: '2026-11-29T10:00:00.000Z',
+      };
+      now.mockReturnValue(new Date('2026-11-29T10:00:03.000Z'));
+      const first = await service.submitMove(match.redGuestId!, request);
+      expect(first.payload.clocks).toEqual({
+        redMs: initial - 3000 + control.incrementSeconds * 1000,
+        blackMs: initial,
+      });
+      expect(first.payload.committedAt).toBe('2026-11-29T10:00:03.000Z');
+      const written = tx.match.update.mock.calls[0][0].data;
+      expect(written.clocks.turnStartedAt).toBe(first.payload.committedAt);
+      Object.assign(match, written);
+      tx.move.findUnique.mockResolvedValue(await tx.move.create.mock.results[0].value);
+      now.mockReturnValue(new Date('2026-11-29T10:00:08.000Z'));
+      expect(await service.submitMove(match.redGuestId!, request)).toEqual({
+        ...first,
+        replayed: true,
+      });
+      expect(tx.match.update).toHaveBeenCalledTimes(1);
+      expect(tx.move.create).toHaveBeenCalledTimes(1);
+      const snapshot = await service.getSnapshot(match.blackGuestId!, match.matchId);
+      expect(snapshot.clocks).toEqual({
+        redMs: first.payload.clocks.redMs,
+        blackMs: initial - 5000,
+      });
+      tx.move.findUnique.mockResolvedValue(null);
+      const black = await service.submitMove(match.blackGuestId!, {
+        ...request,
+        moveId: randomUUID(),
+        version: 1,
+        from: { file: 0, rank: 6 },
+        to: { file: 0, rank: 5 },
+      });
+      expect(black.payload.clocks).toEqual({
+        redMs: first.payload.clocks.redMs,
+        blackMs: initial - 5000 + control.incrementSeconds * 1000,
+      });
+    },
+  );
+
+  it('projects consecutive rejected snapshots without resetting or pausing the running clock', async () => {
+    const { service, match, request, tx, now } = fixture();
+    const illegal = { ...request, to: { file: 1, rank: 3 } };
+    for (const elapsed of [1000, 3000]) {
+      now.mockReturnValue(new Date(Date.parse('2026-11-29T10:00:00.000Z') + elapsed));
+      await expect(service.submitMove(match.redGuestId!, illegal)).rejects.toMatchObject({
+        code: 'MOVE_ILLEGAL',
+        details: { snapshot: { clocks: { redMs: 600000 - elapsed, blackMs: 600000 } } },
+      });
+    }
+    expect(tx.match.update).not.toHaveBeenCalled();
+    expect((await service.submitMove(match.redGuestId!, request)).payload.clocks.redMs).toBe(
+      597000,
+    );
+  });
+
+  it.each([599999, 600000, 600001])(
+    'checks the exact deadline before committing at elapsed=%s',
+    async (elapsed) => {
+      const { service, match, request, tx, now } = fixture();
+      now.mockReturnValue(new Date(Date.parse('2026-11-29T10:00:00.000Z') + elapsed));
+      const published = vi.fn();
+      service.timeoutEvents.on('timeout', published);
+      if (elapsed < 600000) {
+        expect((await service.submitMove(match.redGuestId!, request)).payload.clocks.redMs).toBe(1);
+        expect(published).not.toHaveBeenCalled();
+      } else {
+        await expect(service.submitMove(match.redGuestId!, request)).rejects.toMatchObject({
+          code: 'GAME_FINISHED',
+          details: { snapshot: { status: 'FINISHED', clocks: { redMs: 0, blackMs: 600000 } } },
+        });
+        expect(tx.move.create).not.toHaveBeenCalled();
+        expect(published).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it('does not publish TIMEOUT if its transaction fails to commit', async () => {
+    const { service, match, request, transaction, now } = fixture();
+    now.mockReturnValue(new Date('2026-11-29T10:10:00.000Z'));
+    const published = vi.fn();
+    service.timeoutEvents.on('timeout', published);
+    const work = transaction.getMockImplementation()!;
+    transaction.mockImplementation(async (callback) => {
+      await work(callback);
+      throw new Error('Commit failed');
+    });
+    await expect(service.submitMove(match.redGuestId!, request)).rejects.toThrow('Commit failed');
+    expect(published).not.toHaveBeenCalled();
+  });
+
   it.each(['MOVE_ILLEGAL', 'NOT_YOUR_TURN', 'STALE_STATE', 'GAME_FINISHED'] as const)(
     'returns %s with the complete locked snapshot through the failed Ack',
     async (code) => {
@@ -184,7 +290,7 @@ describe('MatchService SubmitMove', () => {
       capture: null,
       from: request.from,
       to: request.to,
-      committedAt: '2026-11-29T10:00:05.000Z',
+      committedAt: '2026-11-29T10:00:00.000Z',
       clocks: { redMs: 600_000, blackMs: 600_000 },
     });
     const next = parseFen(payload.fen);

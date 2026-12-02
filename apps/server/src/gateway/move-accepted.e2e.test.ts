@@ -19,6 +19,8 @@ import { AppModule } from '../app.module';
 import { configureApp } from '../bootstrap';
 import { PrismaService } from '../database/prisma.service';
 import { MatchRepository } from '../modules/match/match.repository';
+import { MatchService } from '../modules/match/match.service';
+import { ClockService } from '../modules/clock/clock.service';
 import { TEST_DATABASE_URL, hasTestDb, resetTestDatabase } from '../test/test-db';
 
 describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
@@ -65,7 +67,7 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
         blackGuestId: black.guestId,
         timeControl: { initialMinutes: 10, incrementSeconds: 0 },
         snapshot: { ...createInitialPosition() },
-        clocks: { redMs: 600000, blackMs: 600000, turnStartedAt: null },
+        clocks: { redMs: 600000, blackMs: 600000, turnStartedAt: new Date().toISOString() },
       },
     });
     return { red, black, stored };
@@ -82,6 +84,59 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
   async function barrier(socket: Socket) {
     await ack(socket, SystemEvent.Ping, {});
   }
+
+  it('publishes one committed GameEnded to both seats without client moves and keeps finished snapshots frozen', async () => {
+    const game = await match();
+    for (const player of [game.red, game.black]) {
+      expect(
+        await ack(player.socket, ClientEvent.JoinMatch, { matchId: game.stored.matchId }),
+      ).toMatchObject({ ok: true });
+    }
+    const redEvents: unknown[] = [];
+    const blackEvents: unknown[] = [];
+    game.red.socket.on(ServerEvent.GameEnded, (payload) => redEvents.push(payload));
+    game.black.socket.on(ServerEvent.GameEnded, (payload) => blackEvents.push(payload));
+    const reference = new Date();
+    const now = vi
+      .spyOn(app.get(ClockService), 'now')
+      .mockReturnValue(new Date(reference.getTime() + 1));
+    try {
+      await db.match.update({
+        where: { matchId: game.stored.matchId },
+        data: {
+          clocks: { redMs: 1, blackMs: 600000, turnStartedAt: reference.toISOString() },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(redEvents).toHaveLength(1);
+        expect(blackEvents).toEqual(redEvents);
+      });
+      expect(redEvents[0]).toEqual({
+        matchId: game.stored.matchId,
+        version: 1,
+        winner: 'BLACK',
+        endReason: 'TIMEOUT',
+        clocks: { redMs: 0, blackMs: 600000 },
+        endedAt: new Date(reference.getTime() + 1).toISOString(),
+      });
+      now.mockReturnValue(new Date(reference.getTime() + 600000));
+      await app.get(MatchService).checkTimeout(game.stored.matchId);
+      expect(
+        await ack(game.red.socket, ClientEvent.JoinMatch, { matchId: game.stored.matchId }),
+      ).toMatchObject({
+        ok: true,
+        data: { version: 1, status: 'FINISHED', clocks: { redMs: 0, blackMs: 600000 } },
+      });
+      expect(
+        await ack(game.red.socket, ClientEvent.SubmitMove, move(game.stored.matchId)),
+      ).toMatchObject({ ok: false, error: { code: 'GAME_FINISHED' } });
+      await barrier(game.red.socket);
+      expect(redEvents).toHaveLength(1);
+      expect(await db.move.count({ where: { matchId: game.stored.matchId } })).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it('delivers identical persisted payloads to both seats, isolates matches and suppresses retries', async () => {
     const a = await match();
@@ -112,10 +167,16 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
           lastMove: null,
           result: null,
           checkState: 'NONE',
-          clocks: { redMs: 600000, blackMs: 600000 },
+          clocks: { redMs: expect.any(Number), blackMs: 600000 },
         },
       });
-      if (joined.ok) expect(joined.data.stateHash).toBe(stateHash(parseFen(joined.data.fen)));
+      if (joined.ok) {
+        expect(joined.data.stateHash).toBe(stateHash(parseFen(joined.data.fen)));
+        const reference = (stored.clocks as { turnStartedAt: string }).turnStartedAt;
+        expect(joined.data.clocks.redMs).toBe(
+          600000 - (Date.parse(joined.data.serverTime) - Date.parse(reference)),
+        );
+      }
     }
     expect(
       await ack(outsider.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),

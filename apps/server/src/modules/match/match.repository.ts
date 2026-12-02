@@ -12,6 +12,7 @@ import type {
 import { ErrorCode, type MoveRejectionCode, type Piece, type Square } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
+import { ClockService } from '../clock/clock.service';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -65,7 +66,7 @@ export type MoveDecision = AcceptedMove | RejectedMove;
  */
 export type CommitResult =
   | { status: 'accepted'; move: Move; match: Match; replayed: boolean }
-  | { status: 'rejected'; code: MoveRejectionCode; match: Match };
+  | { status: 'rejected'; code: MoveRejectionCode; match: Match; timedOut?: boolean };
 
 const sameSquare = (stored: Prisma.JsonValue, square: Square) => {
   const s = stored as Partial<Square> | null;
@@ -81,7 +82,31 @@ const finished = (end: MatchEnd, now: Date) => ({
 
 @Injectable()
 export class MatchRepository {
-  constructor(@Inject(PrismaService) private readonly db: PrismaClient) {}
+  constructor(
+    @Inject(PrismaService) private readonly db: PrismaClient,
+    private readonly clock: ClockService = new ClockService(),
+  ) {}
+
+  runningMatches() {
+    return this.db.match.findMany({ where: { status: 'IN_PROGRESS' }, select: { matchId: true } });
+  }
+
+  /** Caller holds the row lock. Re-reading under that lock makes stale sweeps harmless. */
+  async timeoutLocked(
+    tx: Prisma.TransactionClient,
+    match: Match,
+    now: Date,
+  ): Promise<Match | null> {
+    if (!this.clock.expired(match, now)) return null;
+    return tx.match.update({
+      where: { matchId: match.matchId },
+      data: {
+        ...finished({ winner: match.turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' }, now),
+        clocks: { ...this.clock.remaining(match, now), turnStartedAt: now.toISOString() },
+        version: { increment: 1 },
+      },
+    });
+  }
 
   /** Runs `work` in a transaction holding the match row lock, so commits are serialized. */
   async withLockedMatch<T>(
@@ -111,9 +136,10 @@ export class MatchRepository {
     matchId: string,
     expectedVersion: number,
     submission: MoveSubmission,
-    decide: (match: Match) => MoveDecision,
+    decide: (match: Match, now: Date) => MoveDecision,
     authorize?: (match: Match) => void,
-    onRejected?: (tx: Prisma.TransactionClient, match: Match) => Promise<void>,
+    onRejected?: (tx: Prisma.TransactionClient, match: Match, now: Date) => Promise<void>,
+    checkTimeout = false,
   ): Promise<CommitResult> {
     return this.withLockedMatch(matchId, async (tx, match) => {
       // Authorization also applies to retries and rejections, before exposing stored state.
@@ -138,24 +164,28 @@ export class MatchRepository {
         return { status: 'accepted', move: existing, match, replayed: true };
       }
 
+      const now = this.clock.now();
       // Materialize rejection details while the decision's row lock is still held.
       const reject = async (
         code: MoveRejectionCode,
         rejectedMatch: Match,
       ): Promise<CommitResult> => {
-        await onRejected?.(tx, rejectedMatch);
+        await onRejected?.(tx, rejectedMatch, now);
         return { status: 'rejected', code, match: rejectedMatch };
       };
 
       if (match.status !== 'IN_PROGRESS') {
         return reject(ErrorCode.GAME_FINISHED, match);
       }
+      if (checkTimeout) {
+        const ended = await this.timeoutLocked(tx, match, now);
+        if (ended) return { ...(await reject(ErrorCode.GAME_FINISHED, ended)), timedOut: true };
+      }
       if (match.version !== expectedVersion) {
         return reject(ErrorCode.STALE_STATE, match);
       }
 
-      const decision = decide(match);
-      const now = new Date();
+      const decision = decide(match, now);
 
       if (decision.kind === 'reject') {
         if (!decision.end) return reject(decision.code, match);
@@ -191,6 +221,7 @@ export class MatchRepository {
           version,
           fen: decision.fen,
           checkState: decision.checkState,
+          createdAt: now,
         },
       });
       const updated = await tx.match.update({
