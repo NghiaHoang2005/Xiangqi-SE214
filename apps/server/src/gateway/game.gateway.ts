@@ -18,6 +18,8 @@ import {
   type CreateRoomRequest,
   type GuestSessionView,
   type JoinRoomRequest,
+  type JoinMatchRequest,
+  type MatchSnapshot,
   type MatchStartedPayload,
   type PingResult,
   type RequestEnvelope,
@@ -54,6 +56,7 @@ export class GameGateway
   private readonly logger = new Logger(GameGateway.name);
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
+  private readonly matchOperations = new Map<string, Promise<unknown>>();
 
   @WebSocketServer()
   server!: Server;
@@ -158,6 +161,21 @@ export class GameGateway
     });
   }
 
+  @SubscribeMessage(ClientEvent.JoinMatch)
+  joinMatch(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: JoinMatchRequest | undefined,
+  ): Promise<Ack<MatchSnapshot>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
+        await client.join(`match:${snapshot.matchId}`);
+        return snapshot;
+      });
+    });
+  }
+
   @SubscribeMessage(ClientEvent.SubmitMove)
   submitMove(
     @ConnectedSocket() client: Socket,
@@ -165,9 +183,37 @@ export class GameGateway
   ): Promise<Ack<MoveAcceptedPayload>> {
     return runHandler(payload, async () => {
       const guest = await this.authenticateGuest(client);
-      const result = await this.matches.submitMove(guest.guestId, payload);
-      return result.payload;
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const result = await this.matches.submitMove(guest.guestId, payload);
+        if (!result.replayed) {
+          try {
+            this.server
+              .to(`match:${result.payload.matchId}`)
+              .emit(ServerEvent.MoveAccepted, result.payload);
+          } catch {
+            // Persistence succeeded; a delivery failure must not turn the Ack into a rejection.
+            this.logger.warn(
+              `MoveAccepted delivery failed matchId=${result.payload.matchId} version=${result.payload.version}`,
+            );
+          }
+        }
+        return result.payload;
+      });
     });
+  }
+
+  private async inMatchOrder<T>(matchId: unknown, work: () => Promise<T>): Promise<T> {
+    // Keep commit and publication together; row locks alone do not order post-commit emits.
+    // The application runs one gateway process. Multiple replicas need a shared publisher.
+    const key = typeof matchId === 'string' ? matchId.toLowerCase() : '';
+    const previous = this.matchOperations.get(key) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(work);
+    this.matchOperations.set(key, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.matchOperations.get(key) === operation) this.matchOperations.delete(key);
+    }
   }
 
   private authenticateGuest(client: Socket): Promise<GuestSessionView> {
