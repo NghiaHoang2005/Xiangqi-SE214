@@ -197,6 +197,18 @@ export class GameGateway
             );
           }
         }
+        if (result.ended) {
+          // A game-ending move is followed by GameEnded, exactly once per match (UC-13).
+          try {
+            this.server
+              .to(`match:${result.ended.matchId}`)
+              .emit(ServerEvent.GameEnded, result.ended);
+          } catch {
+            this.logger.warn(
+              `GameEnded delivery failed matchId=${result.ended.matchId} version=${result.ended.version}`,
+            );
+          }
+        }
         return result.payload;
       });
     });

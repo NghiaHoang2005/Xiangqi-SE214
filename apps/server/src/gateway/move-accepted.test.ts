@@ -41,6 +41,36 @@ describe('MoveAccepted publication', () => {
     if (ack.ok) expect(ack.data).toBe(payload);
   });
 
+  it('follows a game-ending MoveAccepted with GameEnded to the match room', async () => {
+    const f = fixture();
+    const payload = { matchId: 'match-a', version: 5, checkState: 'CHECKMATE' };
+    const ended = { matchId: 'match-a', version: 5, winner: 'RED', endReason: 'CHECKMATE' };
+    f.submitMove.mockResolvedValue({ payload, replayed: false, ended });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.to).toHaveBeenNthCalledWith(2, 'match:match-a');
+    expect(f.emit.mock.calls).toEqual([
+      [ServerEvent.MoveAccepted, payload],
+      [ServerEvent.GameEnded, ended],
+    ]);
+  });
+
+  it('keeps the successful Ack when GameEnded delivery fails', async () => {
+    const f = fixture();
+    const ended = { matchId: 'match-a', version: 5, winner: 'RED', endReason: 'CHECKMATE' };
+    f.submitMove.mockResolvedValue({
+      payload: { matchId: 'match-a', version: 5 },
+      replayed: false,
+      ended,
+    });
+    f.emit.mockImplementation((event: string) => {
+      if (event === ServerEvent.GameEnded) throw new Error('Adapter failed');
+    });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({
+      ok: true,
+      data: { version: 5 },
+    });
+  });
+
   it('does not publish a committed retry', async () => {
     const f = fixture();
     f.submitMove.mockResolvedValue({ payload: { version: 1 }, replayed: true });
