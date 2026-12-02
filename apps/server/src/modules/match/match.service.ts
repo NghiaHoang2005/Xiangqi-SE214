@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Match, Prisma } from '@prisma/client';
 import {
+  evaluateGameEnd,
   generateLegalMoves,
   getPiece,
   isInCheck,
@@ -14,6 +15,7 @@ import {
   ErrorCode,
   isOnBoard,
   type ClockState,
+  type GameEndedPayload,
   type MoveAcceptedPayload,
   type MatchSnapshot,
   type TimeControl,
@@ -152,7 +154,23 @@ export class MatchService {
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       committedAt: move.createdAt.toISOString(),
     };
-    return { payload, replayed: result.replayed };
+    // A retry never ends the match again: GameEnded is sent once, with the first commit.
+    const ended = result.replayed ? null : this.gameEnded(result.match);
+    return { payload, replayed: result.replayed, ended };
+  }
+
+  /** The GameEnded payload when `match` is finished, built from the committed row. */
+  private gameEnded(match: Match): GameEndedPayload | null {
+    if (match.status !== 'FINISHED' || !match.endReason || !match.endedAt) return null;
+    const clocks = match.clocks as unknown as ClockState;
+    return {
+      matchId: match.matchId,
+      version: match.version,
+      winner: match.winner,
+      endReason: match.endReason,
+      clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
+      endedAt: match.endedAt.toISOString(),
+    };
   }
 
   private decide(match: Match, guestId: string, from: Square, to: Square): MoveDecision {
@@ -173,6 +191,8 @@ export class MatchService {
       board: setPiece(setPiece(position.board, from, null), to, piece),
       turn: side === 'RED' ? 'BLACK' : 'RED',
     };
+    // Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13).
+    const { checkState, end } = evaluateGameEnd(next);
     return {
       kind: 'accept',
       capture: getPiece(position.board, to),
@@ -182,10 +202,11 @@ export class MatchService {
       },
       fen: toFen(next),
       stateHash: stateHash(next),
-      checkState: isInCheck(next.board, next.turn) ? 'CHECK' : 'NONE',
+      checkState,
       turn: next.turn,
       // SCRUM-167 owns elapsed time, increment and the next clock reference instant.
       clocks: match.clocks!,
+      ...(end ? { end } : {}),
     };
   }
 }

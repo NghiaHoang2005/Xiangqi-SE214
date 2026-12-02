@@ -307,12 +307,91 @@ describe('MatchService SubmitMove', () => {
     tx.move.findUnique.mockResolvedValue(await tx.move.create.mock.results[0].value);
     Object.assign(match, { version: 9, turn: 'RED', status: 'FINISHED' });
     const retry = await service.submitMove(match.redGuestId!, request);
-    expect(retry).toEqual({ payload: first.payload, replayed: true });
+    expect(retry).toEqual({ payload: first.payload, replayed: true, ended: null });
     expect(tx.move.create).toHaveBeenCalledTimes(1);
     expect(tx.match.update).toHaveBeenCalledTimes(1);
     await expect(
       service.submitMove(match.redGuestId!, { ...request, to: { file: 2, rank: 4 } }),
     ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_FAILED, details: { field: 'moveId' } });
+  });
+
+  describe('game end', () => {
+    // RED general at e0 (4,0); BLACK general at d9. BLACK chariots cover d, f and rank 1,
+    // so the RED general has no exit. A RED chariot on the e file can still move.
+    function cornered(redChariot: { file: number; rank: number }) {
+      const board: Position['board'] = Array.from({ length: 90 }, () => null);
+      const put = (file: number, rank: number, piece: NonNullable<Position['board'][number]>) => {
+        board[rank * 9 + file] = piece;
+      };
+      put(4, 0, { type: 'GENERAL', side: 'RED' });
+      put(3, 9, { type: 'GENERAL', side: 'BLACK' });
+      put(3, 2, { type: 'CHARIOT', side: 'BLACK' });
+      put(5, 2, { type: 'CHARIOT', side: 'BLACK' });
+      put(0, 1, { type: 'CHARIOT', side: 'BLACK' });
+      put(8, 5, { type: 'CHARIOT', side: 'BLACK' });
+      put(redChariot.file, redChariot.rank, { type: 'CHARIOT', side: 'RED' });
+      return { board, turn: 'BLACK' } as Position;
+    }
+
+    it.each([
+      // BLACK chariot 8,5 -> 4,5 checks along the e file; the RED chariot at 8,8 cannot block.
+      ['CHECKMATE', { file: 8, rank: 8 }, { file: 8, rank: 5 }, { file: 4, rank: 5 }],
+      // BLACK captures the last RED chariot: RED is not in check but cannot move.
+      ['STALEMATE', { file: 8, rank: 4 }, { file: 8, rank: 5 }, { file: 8, rank: 4 }],
+    ] as const)(
+      'finishes the match on %s and returns GameEnded once',
+      async (reason, red, from, to) => {
+        const { service, match, request, tx } = fixture();
+        Object.assign(match, { turn: 'BLACK', snapshot: cornered(red) });
+        const { payload, ended } = await service.submitMove(match.blackGuestId!, {
+          ...request,
+          from,
+          to,
+        });
+        expect(payload).toMatchObject({
+          side: 'BLACK',
+          turn: 'RED',
+          checkState: reason,
+          version: 1,
+        });
+        expect(tx.match.update).toHaveBeenCalledWith({
+          where: { matchId: match.matchId },
+          data: expect.objectContaining({
+            status: 'FINISHED',
+            winner: 'BLACK',
+            endReason: reason,
+            endedAt: expect.any(Date),
+            version: 1,
+          }),
+        });
+        expect(ended).toEqual({
+          matchId: match.matchId,
+          version: 1,
+          winner: 'BLACK',
+          endReason: reason,
+          clocks: { redMs: 600_000, blackMs: 600_000 },
+          endedAt: expect.any(String),
+        });
+
+        tx.move.findUnique.mockResolvedValue(await tx.move.create.mock.results[0].value);
+        const retry = await service.submitMove(match.blackGuestId!, { ...request, from, to });
+        expect(retry).toEqual({ payload, replayed: true, ended: null });
+      },
+    );
+
+    it('keeps the match in progress when the checked side can still answer', async () => {
+      const { service, match, request, tx } = fixture();
+      // The RED chariot at 0,3 can block on 4,3.
+      Object.assign(match, { turn: 'BLACK', snapshot: cornered({ file: 0, rank: 3 }) });
+      const { payload, ended } = await service.submitMove(match.blackGuestId!, {
+        ...request,
+        from: { file: 8, rank: 5 },
+        to: { file: 4, rank: 5 },
+      });
+      expect(payload.checkState).toBe('CHECK');
+      expect(ended).toBeNull();
+      expect(tx.match.update.mock.calls[0][0].data).not.toHaveProperty('status');
+    });
   });
 
   it('supports Black without deriving side or ply from version', async () => {
