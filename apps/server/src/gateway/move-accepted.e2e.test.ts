@@ -108,6 +108,7 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
         data: {
           matchId: stored.matchId,
           version: 0,
+          ply: 0,
           lastMove: null,
           result: null,
           checkState: 'NONE',
@@ -177,7 +178,11 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     });
     expect(snapshot).toMatchObject({
       ok: true,
-      data: { version: 2, lastMove: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } } },
+      data: {
+        version: 2,
+        ply: 2,
+        lastMove: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } },
+      },
     });
     await barrier(a.red.socket);
     expect(received.get(a.red.socket)).toHaveLength(2);

@@ -84,6 +84,7 @@ export class MatchService {
         lastMove: last
           ? { from: last.fromSquare as unknown as Square, to: last.toSquare as unknown as Square }
           : null,
+        ply: last?.ply ?? 0,
         clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
         // Clock charging and increment are owned by SCRUM-167.
         serverTime: new Date().toISOString(),
