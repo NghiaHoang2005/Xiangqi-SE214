@@ -1,0 +1,149 @@
+import type { Server, Socket } from 'socket.io';
+import { describe, expect, it, vi } from 'vitest';
+import { ErrorCode, ServerEvent, type SubmitMoveRequest } from '@xiangqi/shared';
+import { DomainException } from '../common/domain.exception';
+import type { GuestSessionService } from '../modules/auth/guest-session.service';
+import type { RoomService } from '../modules/room/room.service';
+import type { MatchService } from '../modules/match/match.service';
+import { GameGateway } from './game.gateway';
+
+function fixture() {
+  const submitMove = vi.fn();
+  const getSnapshot = vi.fn();
+  const requireGuest = vi.fn().mockResolvedValue({ guestId: 'guest' });
+  const gateway = new GameGateway(
+    { require: requireGuest } as unknown as GuestSessionService,
+    {} as RoomService,
+    { submitMove, getSnapshot } as unknown as MatchService,
+  );
+  const emit = vi.fn();
+  const to = vi.fn().mockReturnValue({ emit });
+  gateway.server = { to } as unknown as Server;
+  const join = vi.fn();
+  const client = {
+    data: { guestId: 'guest' },
+    handshake: { headers: { cookie: 'xq_rt=token' } },
+    join,
+  } as unknown as Socket;
+  return { gateway, submitMove, getSnapshot, requireGuest, emit, to, client, join };
+}
+const request = (matchId = 'match-a', version = 0) => ({ matchId, version }) as SubmitMoveRequest;
+
+describe('MoveAccepted publication', () => {
+  it('emits the exact persisted Ack payload through the server room operator', async () => {
+    const f = fixture();
+    const payload = { matchId: 'match-a', moveId: 'move', version: 1, stateHash: 'stored' };
+    f.submitMove.mockResolvedValue({ payload, replayed: false });
+    const ack = await f.gateway.submitMove(f.client, request());
+    expect(ack).toMatchObject({ ok: true, data: payload });
+    expect(f.to).toHaveBeenCalledWith('match:match-a');
+    expect(f.emit).toHaveBeenCalledWith(ServerEvent.MoveAccepted, payload);
+    if (ack.ok) expect(ack.data).toBe(payload);
+  });
+
+  it('does not publish a committed retry', async () => {
+    const f = fixture();
+    f.submitMove.mockResolvedValue({ payload: { version: 1 }, replayed: true });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.to).not.toHaveBeenCalled();
+  });
+
+  it.each([new DomainException(ErrorCode.MOVE_ILLEGAL), new Error('Commit failed')])(
+    'does not publish failed validation or commit: %s',
+    async (error) => {
+      const f = fixture();
+      f.submitMove.mockRejectedValue(error);
+      expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: false });
+      expect(f.to).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the successful Ack after an emit failure and continues the queue', async () => {
+    const f = fixture();
+    f.submitMove.mockResolvedValue({
+      payload: { matchId: 'match-a', version: 1 },
+      replayed: false,
+    });
+    f.emit.mockImplementationOnce(() => {
+      throw new Error('Adapter failed');
+    });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({
+      ok: true,
+      data: { version: 1 },
+    });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.emit).toHaveBeenCalledTimes(2);
+  });
+
+  it('holds later moves through commit and emit, while other matches proceed', async () => {
+    const f = fixture();
+    let release!: (value: unknown) => void;
+    const blocked = new Promise((resolve) => {
+      release = resolve;
+    });
+    f.submitMove.mockImplementation((_guest, req) =>
+      req.matchId === 'MATCH-A'
+        ? blocked
+        : Promise.resolve({
+            payload: { matchId: req.matchId, version: req.version + 1 },
+            replayed: false,
+          }),
+    );
+    const first = f.gateway.submitMove(f.client, request('MATCH-A'));
+    await vi.waitFor(() => expect(f.submitMove).toHaveBeenCalledTimes(1));
+    const second = f.gateway.submitMove(f.client, request('match-a', 1));
+    await f.gateway.submitMove(f.client, request('match-b'));
+    expect(f.submitMove).toHaveBeenCalledTimes(2);
+    expect(f.to).toHaveBeenCalledWith('match:match-b');
+    release({ payload: { matchId: 'match-a', version: 1 }, replayed: false });
+    await Promise.all([first, second]);
+    expect(f.emit.mock.calls.map((call) => [call[1].matchId, call[1].version])).toEqual([
+      ['match-b', 1],
+      ['match-a', 1],
+      ['match-a', 2],
+    ]);
+  });
+
+  it('waits for room membership before allowing the next commit', async () => {
+    const f = fixture();
+    let release!: () => void;
+    const joining = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.getSnapshot.mockResolvedValue({ matchId: 'match-a', version: 0 });
+    f.join.mockReturnValue(joining);
+    f.submitMove.mockResolvedValue({
+      payload: { matchId: 'match-a', version: 1 },
+      replayed: false,
+    });
+    const joined = f.gateway.joinMatch(f.client, { matchId: 'match-a' });
+    await vi.waitFor(() => expect(f.join).toHaveBeenCalledWith('match:match-a'));
+    const moved = f.gateway.submitMove(f.client, request());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.submitMove).not.toHaveBeenCalled();
+    release();
+    expect(await joined).toMatchObject({ ok: true, data: { version: 0 } });
+    await moved;
+    expect(f.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers after a failed commit', async () => {
+    const f = fixture();
+    f.submitMove
+      .mockRejectedValueOnce(new Error('Commit failed'))
+      .mockResolvedValue({ payload: { matchId: 'match-a' }, replayed: false });
+    await f.gateway.submitMove(f.client, request());
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not join a room when authorization fails', async () => {
+    const f = fixture();
+    f.getSnapshot.mockRejectedValue(new DomainException(ErrorCode.ACCESS_DENIED));
+    expect(await f.gateway.joinMatch(f.client, { matchId: 'match-a' })).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.ACCESS_DENIED },
+    });
+    expect(f.join).not.toHaveBeenCalled();
+  });
+});

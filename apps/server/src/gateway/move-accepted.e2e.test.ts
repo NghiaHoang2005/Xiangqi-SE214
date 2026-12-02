@@ -1,0 +1,319 @@
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { createInitialPosition, parseFen, stateHash } from '@xiangqi/rules';
+import {
+  ClientEvent,
+  ServerEvent,
+  SystemEvent,
+  type Ack,
+  type ClockState,
+  type MatchSnapshot,
+  type MoveAcceptedPayload,
+  type SubmitMoveRequest,
+} from '@xiangqi/shared';
+import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import { io, type Socket } from 'socket.io-client';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AppModule } from '../app.module';
+import { configureApp } from '../bootstrap';
+import { PrismaService } from '../database/prisma.service';
+import { MatchRepository } from '../modules/match/match.repository';
+import { TEST_DATABASE_URL, hasTestDb, resetTestDatabase } from '../test/test-db';
+
+describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+  let db: PrismaService;
+  const sockets: Socket[] = [];
+  beforeAll(async () => {
+    await (await resetTestDatabase()).$disconnect();
+    process.env.DATABASE_URL = TEST_DATABASE_URL;
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = configureApp(moduleRef.createNestApplication());
+    app.useLogger(false);
+    await app.listen(0);
+    baseUrl = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+    db = app.get(PrismaService);
+  });
+  afterAll(async () => {
+    sockets.forEach((socket) => socket.close());
+    await app?.close();
+  });
+  async function guest() {
+    const response = await fetch(`${baseUrl}/api/guest-session`, { method: 'POST' });
+    const { guestId } = await response.json();
+    const socket = io(baseUrl, {
+      transports: ['websocket'],
+      reconnection: false,
+      extraHeaders: { cookie: response.headers.get('set-cookie')!.split(';')[0] },
+    });
+    sockets.push(socket);
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('connect_error', reject);
+    });
+    return { guestId: guestId as string, socket };
+  }
+  async function match() {
+    const red = await guest();
+    const black = await guest();
+    const stored = await db.match.create({
+      data: {
+        mode: 'PVP',
+        redGuestId: red.guestId,
+        blackGuestId: black.guestId,
+        timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+        snapshot: { ...createInitialPosition() },
+        clocks: { redMs: 600000, blackMs: 600000, turnStartedAt: null },
+      },
+    });
+    return { red, black, stored };
+  }
+  const ack = <T>(socket: Socket, event: string, body: unknown): Promise<Ack<T>> =>
+    socket.timeout(2000).emitWithAck(event, body);
+  const move = (matchId: string): SubmitMoveRequest => ({
+    matchId,
+    moveId: randomUUID(),
+    version: 0,
+    from: { file: 0, rank: 3 },
+    to: { file: 0, rank: 4 },
+  });
+  async function barrier(socket: Socket) {
+    await ack(socket, SystemEvent.Ping, {});
+  }
+
+  it('delivers identical persisted payloads to both seats, isolates matches and suppresses retries', async () => {
+    const a = await match();
+    const b = await match();
+    const outsider = await guest();
+    const received = new Map<Socket, MoveAcceptedPayload[]>();
+    for (const player of [a.red, a.black, b.red, b.black, outsider]) {
+      received.set(player.socket, []);
+      player.socket.on(ServerEvent.MoveAccepted, (payload) =>
+        received.get(player.socket)!.push(payload),
+      );
+    }
+    for (const [player, stored] of [
+      [a.red, a.stored],
+      [a.black, a.stored],
+      [b.red, b.stored],
+      [b.black, b.stored],
+    ] as const) {
+      const joined = await ack<MatchSnapshot>(player.socket, ClientEvent.JoinMatch, {
+        matchId: stored.matchId,
+      });
+      expect(joined).toMatchObject({
+        ok: true,
+        data: {
+          matchId: stored.matchId,
+          version: 0,
+          lastMove: null,
+          result: null,
+          checkState: 'NONE',
+          clocks: { redMs: 600000, blackMs: 600000 },
+        },
+      });
+      if (joined.ok) expect(joined.data.stateHash).toBe(stateHash(parseFen(joined.data.fen)));
+    }
+    expect(
+      await ack(outsider.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
+    const request = move(a.stored.matchId);
+    const started = performance.now();
+    const accepted = await ack<MoveAcceptedPayload>(a.red.socket, ClientEvent.SubmitMove, request);
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) throw new Error('Expected successful move');
+    await vi.waitFor(() => {
+      expect(received.get(a.red.socket)).toEqual([accepted.data]);
+      expect(received.get(a.black.socket)).toEqual([accepted.data]);
+    });
+    expect(performance.now() - started).toBeLessThan(1000);
+    const persisted = await db.move.findUniqueOrThrow({
+      where: { matchId_moveId: { matchId: request.matchId, moveId: request.moveId } },
+    });
+    expect(accepted.data).toEqual({
+      matchId: persisted.matchId,
+      moveId: persisted.moveId,
+      ply: persisted.ply,
+      version: persisted.version,
+      actorType: 'HUMAN',
+      side: 'RED',
+      from: persisted.fromSquare,
+      to: persisted.toSquare,
+      capture: persisted.capture,
+      turn: 'BLACK',
+      checkState: persisted.checkState,
+      fen: persisted.fen,
+      stateHash: persisted.stateHash,
+      clocks: {
+        redMs: (persisted.clockAfter as unknown as ClockState).redMs,
+        blackMs: (persisted.clockAfter as unknown as ClockState).blackMs,
+      },
+      committedAt: persisted.createdAt.toISOString(),
+    });
+    expect(await ack(a.red.socket, ClientEvent.SubmitMove, request)).toMatchObject({
+      ok: true,
+      data: accepted.data,
+    });
+    const next = await ack<MoveAcceptedPayload>(a.black.socket, ClientEvent.SubmitMove, {
+      ...move(a.stored.matchId),
+      version: 1,
+      from: { file: 0, rank: 6 },
+      to: { file: 0, rank: 5 },
+    });
+    expect(next.ok).toBe(true);
+    await Promise.all([...received.keys()].map(barrier));
+    expect(received.get(a.red.socket)!.map((p) => p.version)).toEqual([1, 2]);
+    expect(received.get(a.black.socket)).toEqual(received.get(a.red.socket));
+    for (const socket of [b.red.socket, b.black.socket, outsider.socket])
+      expect(received.get(socket)).toEqual([]);
+    expect(await ack(a.red.socket, ClientEvent.SubmitMove, request)).toMatchObject({
+      ok: true,
+      data: accepted.data,
+    });
+    const snapshot = await ack<MatchSnapshot>(a.red.socket, ClientEvent.JoinMatch, {
+      matchId: a.stored.matchId,
+    });
+    expect(snapshot).toMatchObject({
+      ok: true,
+      data: { version: 2, lastMove: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } } },
+    });
+    await barrier(a.red.socket);
+    expect(received.get(a.red.socket)).toHaveLength(2);
+  });
+
+  it('keeps SubmitMove to both MoveAccepted deliveries within 500 ms p95 across 20 matches', async () => {
+    const concurrency = 20;
+    const warmupMoves = 4;
+    const measuredMoves = 20;
+    const games = await Promise.all(Array.from({ length: concurrency }, () => match()));
+    for (const game of games) {
+      for (const player of [game.red, game.black]) {
+        expect(
+          await ack(player.socket, ClientEvent.JoinMatch, { matchId: game.stored.matchId }),
+        ).toMatchObject({ ok: true });
+      }
+    }
+    const samples: number[] = [];
+    const cycle = [
+      { from: { file: 1, rank: 0 }, to: { file: 2, rank: 2 } },
+      { from: { file: 1, rank: 9 }, to: { file: 2, rank: 7 } },
+      { from: { file: 2, rank: 2 }, to: { file: 1, rank: 0 } },
+      { from: { file: 2, rank: 7 }, to: { file: 1, rank: 9 } },
+    ];
+    const receive = (socket: Socket, moveId: string, started: number) =>
+      new Promise<{ payload: MoveAcceptedPayload; elapsedMs: number }>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          socket.off(ServerEvent.MoveAccepted, onMove);
+          reject(new Error('Timed out waiting for measured MoveAccepted'));
+        }, 2000);
+        function onMove(payload: MoveAcceptedPayload) {
+          if (payload.moveId !== moveId) return;
+          clearTimeout(timer);
+          socket.off(ServerEvent.MoveAccepted, onMove);
+          resolve({ payload, elapsedMs: performance.now() - started });
+        }
+        socket.on(ServerEvent.MoveAccepted, onMove);
+      });
+    const runMove = async (game: (typeof games)[number], version: number, measured: boolean) => {
+      const request = { ...move(game.stored.matchId), version, ...cycle[version % cycle.length] };
+      const started = performance.now();
+      const redDelivery = receive(game.red.socket, request.moveId, started);
+      const blackDelivery = receive(game.black.socket, request.moveId, started);
+      const response = ack<MoveAcceptedPayload>(
+        version % 2 === 0 ? game.red.socket : game.black.socket,
+        ClientEvent.SubmitMove,
+        request,
+      );
+      const [red, black, accepted] = await Promise.all([redDelivery, blackDelivery, response]);
+      expect(accepted.ok).toBe(true);
+      if (!accepted.ok) throw new Error('Measured move was rejected');
+      expect(red.payload).toEqual(accepted.data);
+      expect(black.payload).toEqual(accepted.data);
+      expect(red.payload.version).toBe(version + 1);
+      expect(red.payload.stateHash).toBe(stateHash(parseFen(red.payload.fen)));
+      if (measured) samples.push(Math.max(red.elapsedMs, black.elapsedMs));
+    };
+    // Synchronized rounds maintain 20 concurrent submissions, one per independent match.
+    for (let version = 0; version < warmupMoves + measuredMoves; version++) {
+      await Promise.all(games.map((game) => runMove(game, version, version >= warmupMoves)));
+    }
+    samples.sort((a, b) => a - b);
+    const percentile = (fraction: number) => samples[Math.ceil(samples.length * fraction) - 1];
+    const result = {
+      concurrency,
+      warmupSamples: concurrency * warmupMoves,
+      samples: samples.length,
+      p50Ms: Number(percentile(0.5).toFixed(2)),
+      p95Ms: Number(percentile(0.95).toFixed(2)),
+      p99Ms: Number(percentile(0.99).toFixed(2)),
+      maxMs: Number(samples[samples.length - 1].toFixed(2)),
+    };
+    console.info(`MoveAccepted latency (both sockets): ${JSON.stringify(result)}`);
+    expect(samples).toHaveLength(concurrency * measuredMoves);
+    expect(percentile(0.95)).toBeLessThanOrEqual(500);
+  }, 60_000);
+
+  it('publishes nothing when validation or the database commit fails', async () => {
+    const a = await match();
+    await ack(a.red.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId });
+    const received: unknown[] = [];
+    a.red.socket.on(ServerEvent.MoveAccepted, (payload) => received.push(payload));
+    expect(
+      await ack(a.red.socket, ClientEvent.SubmitMove, {
+        ...move(a.stored.matchId),
+        to: { file: 8, rank: 9 },
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'MOVE_ILLEGAL' } });
+    const repository = app.get(MatchRepository);
+    const commit = vi
+      .spyOn(repository, 'commitMove')
+      .mockRejectedValueOnce(new Error('Commit failed'));
+    try {
+      expect(await ack(a.red.socket, ClientEvent.SubmitMove, move(a.stored.matchId))).toMatchObject(
+        { ok: false, error: { code: 'INTERNAL_ERROR' } },
+      );
+      await barrier(a.red.socket);
+      expect(received).toEqual([]);
+      expect(await db.move.count({ where: { matchId: a.stored.matchId } })).toBe(0);
+    } finally {
+      commit.mockRestore();
+    }
+  });
+
+  it('returns a finished snapshot without publishing match events', async () => {
+    const a = await match();
+    await db.match.update({
+      where: { matchId: a.stored.matchId },
+      data: { status: 'FINISHED', winner: 'BLACK', endReason: 'RESIGN', endedAt: new Date() },
+    });
+    expect(
+      await ack(a.red.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
+    ).toMatchObject({
+      ok: true,
+      data: { status: 'FINISHED', result: { winner: 'BLACK', endReason: 'RESIGN' } },
+    });
+  });
+
+  it('denies missing or expired credentials and malformed or unknown match IDs', async () => {
+    const a = await match();
+    for (const matchId of ['invalid', randomUUID()])
+      expect(await ack(a.red.socket, ClientEvent.JoinMatch, { matchId })).toMatchObject({
+        ok: false,
+        error: { code: 'NOT_FOUND' },
+      });
+    await db.guestSession.update({
+      where: { guestId: a.red.guestId },
+      data: { expiresAt: new Date(0) },
+    });
+    expect(
+      await ack(a.red.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
+    const anonymous = io(baseUrl, { transports: ['websocket'], reconnection: false });
+    sockets.push(anonymous);
+    expect(
+      await ack(anonymous, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
+  });
+});

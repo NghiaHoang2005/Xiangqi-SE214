@@ -15,6 +15,8 @@ import {
   isOnBoard,
   type ClockState,
   type MoveAcceptedPayload,
+  type MatchSnapshot,
+  type TimeControl,
   type Piece,
   type Square,
   type SubmitMoveRequest,
@@ -38,6 +40,60 @@ function square(value: unknown, field: string): Square {
 @Injectable()
 export class MatchService {
   constructor(private readonly repository: MatchRepository) {}
+
+  async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
+    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (typeof matchId !== 'string' || !UUID.test(matchId)) {
+      throw new DomainException(ErrorCode.NOT_FOUND);
+    }
+    return this.repository.withLockedMatch(matchId, async (tx, match) => {
+      if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+        throw new DomainException(ErrorCode.ACCESS_DENIED);
+      }
+      const players = await tx.guestSession.findMany({
+        where: {
+          guestId: {
+            in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
+          },
+        },
+        select: { guestId: true, nickname: true },
+      });
+      const player = (id: string | null) => {
+        const found = players.find((entry) => entry.guestId === id);
+        if (!found) throw new Error('Match is missing a player');
+        return found;
+      };
+      const last = await tx.move.findFirst({
+        where: { matchId: match.matchId },
+        orderBy: { ply: 'desc' },
+      });
+      const position = match.snapshot as unknown as Position;
+      const clocks = match.clocks as unknown as ClockState;
+      return {
+        matchId: match.matchId,
+        mode: match.mode,
+        version: match.version,
+        status: match.status,
+        timeControl: match.timeControl as unknown as TimeControl,
+        players: { RED: player(match.redGuestId), BLACK: player(match.blackGuestId) },
+        turn: match.turn,
+        fen: toFen(position),
+        stateHash: stateHash(position),
+        checkState:
+          last?.checkState ?? (isInCheck(position.board, position.turn) ? 'CHECK' : 'NONE'),
+        lastMove: last
+          ? { from: last.fromSquare as unknown as Square, to: last.toSquare as unknown as Square }
+          : null,
+        clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
+        // Clock charging and increment are owned by SCRUM-167.
+        serverTime: new Date().toISOString(),
+        result:
+          match.status === 'FINISHED' && match.endReason
+            ? { winner: match.winner, endReason: match.endReason }
+            : null,
+      };
+    });
+  }
 
   /** The gateway supplies the authenticated guest, never an identity from the request body. */
   async submitMove(guestId: string, request: SubmitMoveRequest | undefined) {
