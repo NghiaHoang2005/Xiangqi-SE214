@@ -150,6 +150,23 @@ describe('MatchPage', () => {
     expect(legalCount()).toBe('2');
   });
 
+  it('never sends a move the Rules Engine rejects and shows no error for it (FR-08)', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const submitMove = vi.spyOn(red.match, 'submitMove');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-3-4'));
+
+    expect(submitMove).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Đang gửi nước đi…')).toBeNull();
+    expect(piece(/Pháo Đỏ tại cột 2, hàng 3/)).toBeTruthy();
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count'),
+    ).toBe('0');
+  });
+
   it('applies the accepted move, passes the turn and animates the last move', async () => {
     const { red, matchId } = await startMatch();
     const { container } = await openAs(red, matchId);

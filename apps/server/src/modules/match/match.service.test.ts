@@ -648,4 +648,25 @@ describe('MatchService timeout pre-filter', () => {
     expect(await service.expiredMatchIds()).toEqual(['expired']);
     expect(withLockedMatch).not.toHaveBeenCalled();
   });
+
+  it('skips a match with a corrupt clock reference instead of failing the sweep', async () => {
+    const clock = new ClockService();
+    vi.spyOn(clock, 'now').mockReturnValue(new Date('2026-11-29T10:05:00.000Z'));
+    const runningMatches = vi.fn().mockResolvedValue([
+      {
+        matchId: 'corrupt',
+        status: 'IN_PROGRESS',
+        turn: 'RED',
+        clocks: { redMs: 0, blackMs: 0, turnStartedAt: 'not-a-date' },
+      },
+      {
+        matchId: 'expired',
+        status: 'IN_PROGRESS',
+        turn: 'RED',
+        clocks: { redMs: 1, blackMs: 600_000, turnStartedAt: '2026-11-29T10:00:00.000Z' },
+      },
+    ]);
+    const service = new MatchService({ runningMatches } as unknown as MatchRepository, clock);
+    expect(await service.expiredMatchIds()).toEqual(['expired']);
+  });
 });

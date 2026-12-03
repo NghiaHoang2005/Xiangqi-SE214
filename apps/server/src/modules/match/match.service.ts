@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { Match, Prisma } from '@prisma/client';
 import {
   evaluateGameEnd,
@@ -24,7 +24,7 @@ import {
   type SubmitMoveRequest,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
-import { MatchRepository, type MoveDecision } from './match.repository';
+import { MatchRepository, type MoveDecision, type RunningMatch } from './match.repository';
 import { ClockService } from '../clock/clock.service';
 import { EventEmitter } from 'node:events';
 
@@ -44,6 +44,7 @@ function square(value: unknown, field: string): Square {
 @Injectable()
 export class MatchService {
   readonly timeoutEvents = new EventEmitter();
+  private readonly logger = new Logger(MatchService.name);
 
   constructor(
     private readonly repository: MatchRepository,
@@ -54,7 +55,17 @@ export class MatchService {
   async expiredMatchIds(): Promise<string[]> {
     const now = this.clock.now();
     const running = await this.repository.runningMatches();
-    return running.filter((match) => this.clock.expired(match, now)).map(({ matchId }) => matchId);
+    return running.filter((match) => this.isExpired(match, now)).map(({ matchId }) => matchId);
+  }
+
+  /** One corrupt clock row must not stall timeouts for every other match. */
+  private isExpired(match: RunningMatch, now: Date): boolean {
+    try {
+      return this.clock.expired(match, now);
+    } catch {
+      this.logger.warn(`Clock timeout pre-filter skipped matchId=${match.matchId}`);
+      return false;
+    }
   }
 
   private publishTimeout(match: Match): void {
