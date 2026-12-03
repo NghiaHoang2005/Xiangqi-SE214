@@ -7,6 +7,7 @@ import {
   SystemEvent,
   type Ack,
   type ClockState,
+  type GameEndedPayload,
   type MatchSnapshot,
   type MoveAcceptedPayload,
   type SubmitMoveRequest,
@@ -57,7 +58,7 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     });
     return { guestId: guestId as string, socket };
   }
-  async function match() {
+  async function match(position = createInitialPosition()) {
     const red = await guest();
     const black = await guest();
     const stored = await db.match.create({
@@ -66,7 +67,8 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
         redGuestId: red.guestId,
         blackGuestId: black.guestId,
         timeControl: { initialMinutes: 10, incrementSeconds: 0 },
-        snapshot: { ...createInitialPosition() },
+        turn: position.turn,
+        snapshot: { ...position },
         clocks: { redMs: 600000, blackMs: 600000, turnStartedAt: new Date().toISOString() },
       },
     });
@@ -136,6 +138,187 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  describe('SCRUM-154 match end', () => {
+    async function watchMatch(fen: string) {
+      const game = await match(parseFen(fen));
+      const matchId = game.stored.matchId;
+      const clients = { RED: game.red.socket, BLACK: game.black.socket };
+      const deliveries = await Promise.all(
+        Object.values(clients).map(async (socket) => {
+          const events: Array<
+            | [typeof ServerEvent.MoveAccepted, MoveAcceptedPayload]
+            | [typeof ServerEvent.GameEnded, GameEndedPayload]
+          > = [];
+          socket.on(ServerEvent.MoveAccepted, (payload) =>
+            events.push([ServerEvent.MoveAccepted, payload]),
+          );
+          socket.on(ServerEvent.GameEnded, (payload) =>
+            events.push([ServerEvent.GameEnded, payload]),
+          );
+          expect(
+            await ack<MatchSnapshot>(socket, ClientEvent.JoinMatch, { matchId }),
+          ).toMatchObject({
+            ok: true,
+            data: { fen, status: 'IN_PROGRESS', version: 0, result: null },
+          });
+          return events;
+        }),
+      );
+      return { clients, deliveries, matchId };
+    }
+
+    it.each([
+      // The rook moves onto the general's file, while the other rook guards the escape and capture.
+      {
+        reason: 'CHECKMATE',
+        winner: 'BLACK',
+        before: '3k5/9/9/9/9/9/9/9/r4r3/4K4 b',
+        after: '3k5/9/9/9/9/9/9/9/4rr3/4K4 w',
+        from: { file: 0, rank: 1 },
+        to: { file: 4, rank: 1 },
+      },
+      // The rook cuts off two escapes without giving check; the final escape would face generals.
+      {
+        reason: 'STALEMATE',
+        winner: 'BLACK',
+        before: '3k5/9/9/9/9/9/9/5r3/9/4K4 b',
+        after: '3k5/9/9/9/9/9/9/9/5r3/4K4 w',
+        from: { file: 5, rank: 2 },
+        to: { file: 5, rank: 1 },
+      },
+      {
+        reason: 'CHECKMATE',
+        winner: 'RED',
+        before: '4k4/R4R3/9/9/9/9/9/9/9/3K5 w',
+        after: '4k4/4RR3/9/9/9/9/9/9/9/3K5 b',
+        from: { file: 0, rank: 8 },
+        to: { file: 4, rank: 8 },
+      },
+      {
+        reason: 'STALEMATE',
+        winner: 'RED',
+        before: '4k4/9/5R3/9/9/9/9/9/9/3K5 w',
+        after: '4k4/5R3/9/9/9/9/9/9/9/3K5 b',
+        from: { file: 5, rank: 7 },
+        to: { file: 5, rank: 8 },
+      },
+    ] as const)('finishes on $reason and awards the win to $winner', async (testCase) => {
+      const { clients, deliveries, matchId } = await watchMatch(testCase.before);
+      const { winner, reason, from, to } = testCase;
+      const loser = winner === 'RED' ? 'BLACK' : 'RED';
+      const request = { ...move(matchId), from, to };
+      const accepted = await ack<MoveAcceptedPayload>(
+        clients[winner],
+        ClientEvent.SubmitMove,
+        request,
+      );
+      if (!accepted.ok)
+        throw new Error(`Expected terminal move to succeed: ${accepted.error.code}`);
+
+      expect(accepted.data).toMatchObject({
+        matchId,
+        moveId: request.moveId,
+        from,
+        to,
+        side: winner,
+        turn: loser,
+        checkState: reason,
+        fen: testCase.after,
+        version: 1,
+        ply: 1,
+      });
+      const result = { winner, endReason: reason };
+      const stored = await db.match.findUniqueOrThrow({ where: { matchId } });
+      expect(stored).toMatchObject({
+        ...result,
+        status: 'FINISHED',
+        version: 1,
+        turn: loser,
+        endedAt: expect.any(Date),
+      });
+      const terminalEvents = [
+        [ServerEvent.MoveAccepted, accepted.data],
+        [
+          ServerEvent.GameEnded,
+          {
+            matchId,
+            version: 1,
+            ...result,
+            clocks: accepted.data.clocks,
+            endedAt: stored.endedAt!.toISOString(),
+          },
+        ],
+      ];
+      await vi.waitFor(() => {
+        for (const events of deliveries) expect(events).toEqual(terminalEvents);
+      });
+
+      const snapshot = {
+        status: 'FINISHED',
+        checkState: reason,
+        result,
+        fen: testCase.after,
+        turn: loser,
+        version: 1,
+        ply: 1,
+        lastMove: { from, to },
+      };
+      expect(
+        await ack<MatchSnapshot>(clients[loser], ClientEvent.JoinMatch, { matchId }),
+      ).toMatchObject({ ok: true, data: snapshot });
+      expect(await ack(clients[winner], ClientEvent.SubmitMove, request)).toMatchObject({
+        ok: true,
+        data: accepted.data,
+      });
+      const rank = loser === 'RED' ? 0 : 9;
+      const extraMove = {
+        ...move(matchId),
+        version: 1,
+        from: { file: 4, rank },
+        to: { file: 3, rank },
+      };
+      expect(await ack(clients[loser], ClientEvent.SubmitMove, extraMove)).toMatchObject({
+        ok: false,
+        error: { code: 'GAME_FINISHED', details: { moveId: extraMove.moveId, snapshot } },
+      });
+      await Promise.all(Object.values(clients).map(barrier));
+      for (const events of deliveries) expect(events).toEqual(terminalEvents);
+      expect(await db.move.count({ where: { matchId } })).toBe(1);
+    });
+
+    it('keeps the match active and accepts an escape from ordinary check', async () => {
+      const { clients, deliveries, matchId } = await watchMatch('3k5/9/9/9/9/9/9/9/r8/4K4 b');
+      expect(
+        await ack<MoveAcceptedPayload>(clients.BLACK, ClientEvent.SubmitMove, {
+          ...move(matchId),
+          from: { file: 0, rank: 1 },
+          to: { file: 4, rank: 1 },
+        }),
+      ).toMatchObject({ ok: true, data: { checkState: 'CHECK', turn: 'RED', version: 1 } });
+      expect(
+        await ack<MatchSnapshot>(clients.RED, ClientEvent.JoinMatch, { matchId }),
+      ).toMatchObject({
+        ok: true,
+        data: { status: 'IN_PROGRESS', result: null, checkState: 'CHECK', version: 1 },
+      });
+      expect(
+        await ack<MoveAcceptedPayload>(clients.RED, ClientEvent.SubmitMove, {
+          ...move(matchId),
+          version: 1,
+          from: { file: 4, rank: 0 },
+          to: { file: 5, rank: 0 },
+        }),
+      ).toMatchObject({ ok: true, data: { checkState: 'NONE', turn: 'BLACK', version: 2 } });
+      await Promise.all(Object.values(clients).map(barrier));
+      for (const events of deliveries) {
+        expect(events.map(([event]) => event)).toEqual([
+          ServerEvent.MoveAccepted,
+          ServerEvent.MoveAccepted,
+        ]);
+      }
+    });
   });
 
   it('delivers identical persisted payloads to both seats, isolates matches and suppresses retries', async () => {
