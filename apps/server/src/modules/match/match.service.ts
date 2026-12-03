@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { Match, Prisma } from '@prisma/client';
+import type { Match, Move, Prisma } from '@prisma/client';
 import {
   evaluateGameEnd,
   generateLegalMoves,
@@ -13,6 +13,10 @@ import {
 } from '@xiangqi/rules';
 import {
   ErrorCode,
+  RECONNECT_GRACE_MS,
+  type JoinMatchRequest,
+  type JoinMatchResult,
+  type ConnectionStatePayload,
   isOnBoard,
   type ClockState,
   type GameEndedPayload,
@@ -105,10 +109,109 @@ export class MatchService {
     return snapshot;
   }
 
+  async resumeMatch(
+    guestId: string,
+    request: JoinMatchRequest | undefined,
+  ): Promise<{
+    snapshot: JoinMatchResult;
+    roomId: string | null;
+    connectionChange?: ConnectionStatePayload;
+  }> {
+    const denied = () => new DomainException(ErrorCode.RECONNECT_DENIED);
+    const matchId = request?.matchId;
+    if (!guestId || typeof matchId !== 'string' || !UUID.test(matchId)) throw denied();
+    const afterPly = request?.afterPly ?? 0;
+    let ended: Match | null = null;
+    let result;
+    try {
+      result = await this.repository.withLockedMatch(
+        matchId,
+        async (tx, match) => {
+          const side =
+            match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+          if (!side) throw denied();
+          const now = this.clock.now();
+          const seat = match.roomId
+            ? await tx.roomSeat.findUnique({
+                where: { roomId_side: { roomId: match.roomId, side } },
+              })
+            : null;
+          if (match.roomId && seat?.guestId !== guestId) throw denied();
+          // Validate the cursor before making any persistent change.
+          if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
+            invalid('afterPly');
+          const last = await tx.move.findFirst({
+            where: { matchId },
+            orderBy: { ply: 'desc' },
+          });
+          if (afterPly > (last?.ply ?? 0)) invalid('afterPly');
+          if (
+            match.status === 'IN_PROGRESS' &&
+            seat &&
+            ((seat.disconnectedAt &&
+              now.getTime() >= seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS) ||
+              (seat.connectionState !== 'CONNECTED' && !seat.disconnectedAt))
+          ) {
+            throw new DomainException(
+              ErrorCode.RECONNECT_DENIED,
+              'Reconnect window expired',
+              undefined,
+              {
+                reason: 'RECONNECT_WINDOW_EXPIRED',
+                policyDeadline: seat.disconnectedAt
+                  ? new Date(seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS).toISOString()
+                  : null,
+              },
+            );
+          }
+          ended = await this.repository.timeoutLocked(tx, match, now);
+          const current = ended ?? match;
+          let connectionChange: ConnectionStatePayload | undefined;
+          if (
+            current.status === 'IN_PROGRESS' &&
+            seat &&
+            (seat.connectionState !== 'CONNECTED' || seat.disconnectedAt !== null)
+          ) {
+            await tx.roomSeat.update({
+              where: { roomId_side: { roomId: seat.roomId, side } },
+              data: { connectionState: 'CONNECTED', disconnectedAt: null },
+            });
+            connectionChange = {
+              matchId,
+              side,
+              connectionState: 'CONNECTED',
+              disconnectedAt: null,
+              policyDeadline: null,
+            };
+          }
+          // SubmitMove and finalization use this same match lock. History and snapshot
+          // therefore describe one committed boundary, including a non-move version change.
+          const snapshot = await this.buildSnapshot(tx, current, now, last);
+          const moves = await tx.move.findMany({
+            where: { matchId, ply: { gt: afterPly, lte: snapshot.ply } },
+            orderBy: { ply: 'asc' },
+          });
+          return {
+            snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
+            roomId: match.roomId,
+            connectionChange,
+          };
+        },
+        true,
+      );
+    } catch (error) {
+      if (error instanceof DomainException && error.code === ErrorCode.NOT_FOUND) throw denied();
+      throw error;
+    }
+    if (ended) this.publishTimeout(ended);
+    return result;
+  }
+
   private async buildSnapshot(
     tx: Prisma.TransactionClient,
     match: Match,
     now: Date,
+    lastMove?: Move | null,
   ): Promise<MatchSnapshot> {
     const players = await tx.guestSession.findMany({
       where: {
@@ -123,10 +226,13 @@ export class MatchService {
       if (!found) throw new Error('Match is missing a player');
       return found;
     };
-    const last = await tx.move.findFirst({
-      where: { matchId: match.matchId },
-      orderBy: { ply: 'desc' },
-    });
+    const last =
+      lastMove === undefined
+        ? await tx.move.findFirst({
+            where: { matchId: match.matchId },
+            orderBy: { ply: 'desc' },
+          })
+        : lastMove;
     const position = match.snapshot as unknown as Position;
     const clocks = this.clock.remaining(match, now);
     return {
@@ -188,10 +294,16 @@ export class MatchService {
     }
 
     // Rebuild retries entirely from the persisted move, even if the match has advanced.
-    const { move } = result;
+    const payload = this.movePayload(result.move);
+    // A retry never ends the match again: GameEnded is sent once, with the first commit.
+    const ended = result.replayed ? null : this.gameEnded(result.match);
+    return { payload, replayed: result.replayed, ended };
+  }
+
+  private movePayload(move: Move): MoveAcceptedPayload {
     const turn = parseFen(move.fen).turn;
     const clocks = move.clockAfter as unknown as ClockState;
-    const payload: MoveAcceptedPayload = {
+    return {
       matchId: move.matchId,
       moveId: move.moveId,
       ply: move.ply,
@@ -208,9 +320,6 @@ export class MatchService {
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       committedAt: move.createdAt.toISOString(),
     };
-    // A retry never ends the match again: GameEnded is sent once, with the first commit.
-    const ended = result.replayed ? null : this.gameEnded(result.match);
-    return { payload, replayed: result.replayed, ended };
   }
 
   /** The GameEnded payload when `match` is finished, built from the committed row. */

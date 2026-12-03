@@ -97,14 +97,21 @@ orientation, then navigates to `/match/:matchId`.
 
 ### Subscribing — `JoinMatch`
 
-Request `JoinMatchRequest = { matchId }` → Ack `MatchSnapshot`. Not in SRS 9.3: it is how a
+Request `JoinMatchRequest = { matchId, afterPly? }` → Ack `JoinMatchResult`, an additive
+`MatchSnapshot` with `history: MoveAcceptedPayload[]`. Not in SRS 9.3: it is how a
 socket gets the match events and the state after a reload.
 
 - The server joins the socket to the Socket.IO room `match:<matchId>`. A socket that never sent
   `JoinMatch` gets no `MoveAccepted` / `GameEnded`.
 - Socket.IO forgets room membership on reconnect, so the client sends `JoinMatch` on opening
   `/match/:matchId` **and after every reconnect**, then replaces its state with the snapshot.
-- Errors: `NOT_FOUND` (unknown or malformed `matchId`), `ACCESS_DENIED` (no seat in the match).
+- Errors for this flow only: `RECONNECT_DENIED` (missing, invalid or expired cookie token;
+  unknown/malformed match; wrong player or room seat). Other API authentication errors stay unchanged.
+- `afterPly` is the last committed **move ply** held locally, not a match version. It must be
+  a safe integer in `[0, snapshot.ply]`; null, strings, fractions and future cursors return
+  `VALIDATION_FAILED` with `details.field = 'afterPly'`. Omitted means 0 for older callers.
+  History contains exactly `afterPly < ply <= snapshot.ply`, ordered by ascending ply.
+  Each entry uses the persisted MoveAccepted representation, including moveId and version.
 - Also works on a finished match: `status: 'FINISHED'` and `result` set.
 
 `MatchSnapshot`: `matchId, mode, version, status, timeControl, players, turn, fen, stateHash,
@@ -112,6 +119,54 @@ checkState, lastMove, ply, clocks, serverTime, result`. `ply` is the number of m
 `ply` of `lastMove`, 0 before the first move); `version` also counts the end of the match, so the
 client cannot derive the move count from it. `result` is `{ winner, endReason }`, null while
 in progress. The client finds its side by comparing its `guestId` with `players`.
+
+### Session resume (SCRUM-180)
+
+JoinMatch revalidates the existing HttpOnly guest cookie on every call. Body guestId/side
+are never authorization inputs; tokens are never returned or logged. For a room-backed
+match both the match player and the persisted room seat must agree.
+
+Resume locks room then match, matching disconnect's lock order. For IN_PROGRESS seats,
+`now < disconnectedAt + RECONNECT_GRACE_MS` is required when disconnectedAt exists.
+At the exact deadline and afterwards the Ack is `RECONNECT_DENIED`, with
+`details.reason = 'RECONNECT_WINDOW_EXPIRED'` and the original `policyDeadline`.
+No timestamp is cleared and no deadline is extended, even if the forfeit job is delayed.
+A disconnected seat without a timestamp is also denied (fail closed).
+Before the deadline a valid resume atomically clears disconnectedAt and restores CONNECTED.
+Repeated joins and additional tabs are idempotent. Match version and clocks are not reset.
+The existing match clock timeout check still applies. A finished match returns its frozen
+board, result and catch-up history without restoring the seat or restarting the clock.
+
+The socket subscribes to both match and room events and registers presence before the next
+gateway move can commit. Snapshot and history are read in one transaction under the same
+match lock as SubmitMove and terminal state writers. History is fetched in one range query
+using the `(match_id, ply)` primary key; there are no queries per move.
+
+Local verification on 2026-12-03 used PostgreSQL 16.16 in a dedicated Docker container,
+the NestJS server and Socket.IO WebSocket transport on the same development machine.
+The test commits 300 legal reversible horse moves through MatchService, then restores
+a persisted RECONNECTING seat on every request with `afterPly=0` (all 300 history entries).
+After 10 warm-up requests, 100 sequential requests measured from emit to decoded Ack
+gave p50 **61.12 ms**, p95 **81.93 ms**, maximum **92.70 ms** (nearest-rank percentiles).
+Every response also verifies all 300 ordered plies and agreement between the last history
+FEN and snapshot. This passes the 2-second p95 target in this local scenario; it does not
+measure connection establishment, WAN latency or production/concurrent resume load.
+Reproduce with a confirmed disposable `TEST_DATABASE_URL` and
+`pnpm --filter @xiangqi/server exec vitest run src/gateway/move-accepted.e2e.test.ts`.
+
+For SCRUM-182: replace local board/version/clocks from the returned snapshot; merge history
+by `(matchId, ply)` or moveId, and use snapshot.ply as the next cursor. Do not replay the
+catch-up moves onto the already current snapshot. Deduplicate buffered live MoveAccepted
+events at or below snapshot.version; apply later versions in order. This covers a committed
+move whose publication arrives after the snapshot. Snapshot fields remain at the top level
+so existing callers can continue replacing state as before.
+
+JoinRoom retains waiting-room restoration, but never restores a started room's seat.
+Started-room callers must complete JoinMatch; JoinRoom cannot clear a reconnect deadline.
+SCRUM-181 must finalize expired seats using the persisted deadline and the same lock order,
+rechecking state under lock. DISCONNECT_FORFEIT is a terminal endReason, not an existing
+API error code; this task rejects expired resume but does not schedule or finalize forfeits.
+The current base does not contain SCRUM-171's finalize API, so no dependency on it is added.
 
 ### Moving — `SubmitMove`
 
@@ -258,11 +313,10 @@ Presence joins and disconnect callbacks are serialized per authenticated guest i
 single gateway process, including joins still awaiting authorization. Waiting rooms keep
 DISCONNECTED and RoomUpdated behavior without ConnectionState notifications.
 
-The frontend banner can consume this event and side. Future session resumption and
-synchronization should use the persisted seat state and disconnectedAt; this event adds
-no resume authentication, catch-up snapshot/history, or new restore semantics. Existing
-JoinRoom seat restoration stays unchanged; JoinMatch continues to subscribe/read a snapshot.
-A future forfeit policy can consume the same persisted timestamp and grace constant.
-The deadline is informational: no scheduler, forfeit, clock pause, move, result or session
-mutation is performed by connection tracking. Finished matches emit no disconnect event.
+On a successful active-seat restoration, ConnectionState is also emitted to the union of
+room and match subscribers with `connectionState: 'CONNECTED'`, `disconnectedAt: null`,
+and `policyDeadline: null`. Socket.IO deduplicates sockets subscribed to both rooms.
+No transition event is emitted for repeated resume or a finished match.
+The deadline is enforced by JoinMatch; connection tracking itself performs no scheduler,
+forfeit, clock pause, move or result mutation. Finished matches emit no disconnect event.
 Multi-process presence would require shared socket membership and serialization before scaling.

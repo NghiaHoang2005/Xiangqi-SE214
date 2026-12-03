@@ -302,7 +302,8 @@ export class RoomService {
   ): Promise<JoinResult> {
     const { roomId } = room;
     const reconnecting = seat.connectionState !== 'CONNECTED';
-    if (room.status !== 'WAITING' && !reconnecting) {
+    // Started rooms may subscribe here, but only JoinMatch may restore a match seat.
+    if (room.status !== 'WAITING') {
       return { room: toRoomView(room, seat.guestId), changed: false };
     }
     const updated = await tx.room.update({
