@@ -26,12 +26,14 @@ import {
   type RoomView,
   type SubmitMoveRequest,
   type MoveAcceptedPayload,
+  type GameEndedPayload,
 } from '@xiangqi/shared';
 import type { Server, Socket } from 'socket.io';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
+import { ClockScheduler } from '../modules/clock/clock.scheduler';
 
 function socketRoomName(roomId: string): string {
   return `room:${roomId}`;
@@ -57,6 +59,15 @@ export class GameGateway
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
   private readonly matchOperations = new Map<string, Promise<unknown>>();
+  private readonly publishTimeout = (payload: GameEndedPayload): void => {
+    try {
+      this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
+    } catch {
+      this.logger.warn(
+        `GameEnded delivery failed matchId=${payload.matchId} version=${payload.version}`,
+      );
+    }
+  };
 
   @WebSocketServer()
   server!: Server;
@@ -65,9 +76,24 @@ export class GameGateway
     private readonly guestSessions: GuestSessionService,
     private readonly rooms: RoomService,
     private readonly matches: MatchService,
+    private readonly clockScheduler: ClockScheduler,
   ) {}
 
   afterInit(server: Server): void {
+    this.matches.timeoutEvents.on('timeout', this.publishTimeout);
+    this.clockScheduler.start(async () => {
+      const expired = await this.matches.expiredMatchIds();
+      const results = await Promise.allSettled(
+        expired.map((matchId) =>
+          this.inMatchOrder(matchId, () => this.matches.checkTimeout(matchId)),
+        ),
+      );
+      results.forEach((result, i) => {
+        if (result.status === 'rejected') {
+          this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
+        }
+      });
+    });
     server.use((client, next) => {
       const token = readGuestSessionToken(client.handshake.headers.cookie);
       void this.guestSessions.authenticate(token).then(
@@ -87,6 +113,9 @@ export class GameGateway
   }
 
   async onModuleDestroy(): Promise<void> {
+    await this.clockScheduler.onModuleDestroy();
+    await Promise.allSettled(this.matchOperations.values());
+    this.matches.timeoutEvents.off('timeout', this.publishTimeout);
     clearInterval(this.expiryTimer);
     await this.expiryRun;
   }

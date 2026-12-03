@@ -5,6 +5,7 @@ import { DomainException } from '../common/domain.exception';
 import type { GuestSessionService } from '../modules/auth/guest-session.service';
 import type { RoomService } from '../modules/room/room.service';
 import type { MatchService } from '../modules/match/match.service';
+import { ClockScheduler } from '../modules/clock/clock.scheduler';
 import { GameGateway } from './game.gateway';
 
 function fixture() {
@@ -15,6 +16,7 @@ function fixture() {
     { require: requireGuest } as unknown as GuestSessionService,
     {} as RoomService,
     { submitMove, getSnapshot } as unknown as MatchService,
+    new ClockScheduler(),
   );
   const emit = vi.fn();
   const to = vi.fn().mockReturnValue({ emit });

@@ -167,6 +167,30 @@ offset          = Date.parse(snapshot.serverTime) - Date.now()   // taken at Joi
 
 The client only displays this; the server decides the timeout (FR-13, BR-14).
 
+Server implementation (SCRUM-167): persisted clocks also contain `turnStartedAt`.
+The row lock protects deadline checks, move charging, increment and the next reference
+instant. A committed `moveId` is replayed before checking the current deadline; no clock
+write occurs on replay. Rejections project clocks at `serverTime` without changing the
+stored reference. `move.created_at` uses the same server instant as `clock_after`.
+
+A non-overlapping scheduler sweep runs immediately at startup and every 250 ms. It queries
+all `IN_PROGRESS` matches from PostgreSQL, including matches persisted before a restart;
+elapsed downtime counts against the running side. The sweep reads clocks without a lock
+and keeps only matches whose running side is already at zero. Those candidates are checked
+in parallel: each one enters the gateway's per-match queue and is re-read under the row
+lock before TIMEOUT is decided. No per-turn
+timer can finish a later turn. Finished matches leave the candidate set; shutdown clears
+the sweep timer and waits for in-flight work. Timeout detection can lag the deadline by
+the sweep interval plus queue/database latency, but a move decided at or after the deadline
+cannot commit. This recovery policy is an implementation choice: the Jira story specifies
+server deadlines but does not prescribe a restart mechanism.
+
+Only the transaction that changes a running match to TIMEOUT publishes `GameEnded`, after
+commit and within the same per-match publication queue. This is the minimal timeout
+integration pending SCRUM-171's general finalization API. As with `MoveAccepted`, publication
+assumes one gateway process and is best effort: there is no durable event outbox for a
+process failure between commit and emit. A subsequent `JoinMatch` reads the persisted result.
+
 ### Match end — `GameEnded`
 
 Emitted to `match:<matchId>` once the result is committed, exactly once per match (UC-13).
