@@ -57,6 +57,7 @@ export interface ServerEventPayloads {
   MatchStarted: import('./room').MatchStartedPayload;
   MoveAccepted: import('./match').MoveAcceptedPayload;
   GameEnded: import('./match').GameEndedPayload;
+  ConnectionState: import('./match').ConnectionStatePayload;
 }
 
 /** Socket.IO acknowledgement returned by every client → server event handler. */
