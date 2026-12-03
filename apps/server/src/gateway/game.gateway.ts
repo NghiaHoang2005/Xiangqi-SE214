@@ -11,6 +11,7 @@ import {
 } from '@nestjs/websockets';
 import {
   ClientEvent,
+  ErrorCode,
   ServerEvent,
   SystemEvent,
   type Ack,
@@ -19,7 +20,7 @@ import {
   type GuestSessionView,
   type JoinRoomRequest,
   type JoinMatchRequest,
-  type MatchSnapshot,
+  type JoinMatchResult,
   type MatchStartedPayload,
   type PingResult,
   type RequestEnvelope,
@@ -35,6 +36,7 @@ import type { MatchEnd } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
+import { DomainException } from '../common/domain.exception';
 
 function socketRoomName(roomId: string): string {
   return `room:${roomId}`;
@@ -228,15 +230,36 @@ export class GameGateway
   joinMatch(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: JoinMatchRequest | undefined,
-  ): Promise<Ack<MatchSnapshot>> {
+  ): Promise<Ack<JoinMatchResult>> {
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
-        const guest = await this.authenticateGuest(client);
+        let guest: GuestSessionView;
+        try {
+          guest = await this.authenticateGuest(client);
+        } catch (error) {
+          if (error instanceof DomainException && error.code === ErrorCode.ACCESS_DENIED)
+            throw new DomainException(ErrorCode.RECONNECT_DENIED);
+          throw error;
+        }
         return this.inMatchOrder(payload?.matchId, async () => {
-          const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
+          const { snapshot, roomId, connectionChange } = await this.matches.resumeMatch(
+            guest.guestId,
+            payload,
+          );
           await client.join(`match:${snapshot.matchId}`);
-          const roomId = await this.rooms.trackMatch(guest.guestId, snapshot.matchId);
-          if (roomId) this.trackRoom(client, roomId);
+          if (roomId) {
+            this.trackRoom(client, roomId);
+            await client.join(socketRoomName(roomId));
+          }
+          if (connectionChange) {
+            try {
+              this.server
+                .to([`match:${snapshot.matchId}`, socketRoomName(roomId!)])
+                .emit(ServerEvent.ConnectionState, connectionChange);
+            } catch {
+              this.logger.warn(`ConnectionState delivery failed matchId=${snapshot.matchId}`);
+            }
+          }
           return snapshot;
         });
       });

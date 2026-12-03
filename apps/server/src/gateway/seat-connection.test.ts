@@ -34,7 +34,12 @@ function fixture() {
       trackMatch,
       matchIdForRoom,
     } as unknown as RoomService,
-    { getSnapshot } as unknown as MatchService,
+    {
+      resumeMatch: async (...args: unknown[]) => ({
+        snapshot: await getSnapshot(...args),
+        roomId: await trackMatch(),
+      }),
+    } as unknown as MatchService,
     new ClockScheduler(),
   );
   gateway.server = {

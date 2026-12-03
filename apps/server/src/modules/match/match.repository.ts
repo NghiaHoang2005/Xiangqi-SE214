@@ -168,9 +168,17 @@ export class MatchRepository {
   async withLockedMatch<T>(
     matchId: string,
     work: (tx: Prisma.TransactionClient, match: Match) => Promise<T>,
+    lockRoom = false,
   ): Promise<T> {
     if (!UUID.test(matchId)) throw new DomainException(ErrorCode.NOT_FOUND);
     return this.db.$transaction(async (tx) => {
+      // Presence writers lock room before match; resume must use the same order.
+      if (lockRoom)
+        await tx.$queryRaw`
+        SELECT room_id FROM room
+        WHERE room_id = (SELECT room_id FROM match WHERE match_id = ${matchId}::uuid)
+        FOR UPDATE
+      `;
       const locked = await tx.$queryRaw<Array<{ match_id: string }>>`
         SELECT match_id FROM "match" WHERE match_id = ${matchId}::uuid FOR UPDATE
       `;

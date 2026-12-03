@@ -43,7 +43,7 @@ export interface ClientEventContracts {
   CloseRoom: { request: import('./room').CloseRoomRequest; ack: import('./room').RoomView };
   JoinMatch: {
     request: import('./match').JoinMatchRequest;
-    ack: import('./match').MatchSnapshot;
+    ack: import('./match').JoinMatchResult;
   };
   SubmitMove: {
     request: import('./match').SubmitMoveRequest;
