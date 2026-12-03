@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { INITIAL_FEN, createInitialPosition } from '@xiangqi/rules';
+import { INITIAL_FEN, createInitialPosition, parseFen, stateHash } from '@xiangqi/rules';
 import {
   ClientEvent,
   GUEST_SESSION_COOKIE,
@@ -10,14 +10,19 @@ import {
   TIME_CONTROL_PRESETS,
   isValidJoinCode,
   type Ack,
+  type ClientEventContracts,
+  type MatchSnapshot,
   type MatchStartedPayload,
+  type MoveAcceptedPayload,
   type PingResult,
   type RoomView,
+  type Side,
+  type SubmitMoveRequest,
 } from '@xiangqi/shared';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { io, type Socket } from 'socket.io-client';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from './app.module';
 import { configureApp } from './bootstrap';
 import { PrismaService } from './database/prisma.service';
@@ -542,6 +547,213 @@ describe.skipIf(!hasTestDb)('server (e2e)', () => {
         guest.socket.close();
         host.socket.close();
       }
+    });
+  });
+
+  describe('SCRUM-161 SubmitMove (US-20)', () => {
+    let matchId: string;
+    let initial: MatchSnapshot;
+    const players = new Map<Side, Socket>();
+    const deliveries = new Map<Side, MoveAcceptedPayload[]>();
+
+    function request<E extends keyof ClientEventContracts>(
+      side: Side,
+      event: E,
+      data: ClientEventContracts[E]['request'],
+    ): Promise<Ack<ClientEventContracts[E]['ack']>> {
+      return players.get(side)!.timeout(2000).emitWithAck(event, data);
+    }
+
+    function accepted<T>(ack: Ack<T>): T {
+      if (!ack.ok) throw new Error(`Expected successful Ack, received ${ack.error.code}`);
+      return ack.data;
+    }
+
+    function move(side: Side, version: number): SubmitMoveRequest {
+      const rank = side === 'RED' ? 3 : 6;
+      return {
+        matchId,
+        moveId: randomUUID(),
+        version,
+        from: { file: 0, rank },
+        to: { file: 0, rank: side === 'RED' ? rank + 1 : rank - 1 },
+      };
+    }
+
+    function submit(side: Side, body: SubmitMoveRequest) {
+      return request(side, ClientEvent.SubmitMove, body);
+    }
+
+    async function storedState() {
+      const db = app.get(PrismaService);
+      return Promise.all([
+        db.match.findUniqueOrThrow({ where: { matchId } }),
+        db.move.findMany({ where: { matchId }, orderBy: { ply: 'asc' } }),
+      ]);
+    }
+
+    async function expectCommitted(...moves: MoveAcceptedPayload[]) {
+      const [match, rows] = await storedState();
+      expect(rows).toHaveLength(moves.length);
+      for (const [index, payload] of moves.entries()) {
+        expect(payload.ply).toBe(index + 1);
+        expect(payload.version).toBe(index + 1);
+        expect(payload.stateHash).toBe(stateHash(parseFen(payload.fen)));
+        expect(rows[index]).toMatchObject({
+          moveId: payload.moveId,
+          ply: payload.ply,
+          version: payload.version,
+          fromSquare: payload.from,
+          toSquare: payload.to,
+          fen: payload.fen,
+          stateHash: payload.stateHash,
+          clockAfter: payload.clocks,
+          createdAt: new Date(payload.committedAt),
+        });
+      }
+      const last = moves[moves.length - 1];
+      expect(match).toMatchObject({
+        version: last.version,
+        turn: last.turn,
+        snapshot: parseFen(last.fen),
+        clocks: last.clocks,
+      });
+    }
+
+    function expectRejected(
+      ack: Ack<MoveAcceptedPayload>,
+      code: 'NOT_YOUR_TURN' | 'STALE_STATE',
+      rejected: SubmitMoveRequest,
+      { version, ply, turn, fen, stateHash, lastMove }: MatchSnapshot,
+    ) {
+      expect(ack).toMatchObject({
+        ok: false,
+        error: {
+          code,
+          details: {
+            moveId: rejected.moveId,
+            snapshot: {
+              matchId,
+              status: 'IN_PROGRESS',
+              version,
+              ply,
+              turn,
+              fen,
+              stateHash,
+              lastMove,
+            },
+          },
+        },
+      });
+    }
+
+    async function expectDeliveries(...moves: MoveAcceptedPayload[]) {
+      // A ping Ack follows earlier packets on the same socket.
+      await Promise.all(
+        Array.from(players.values(), (socket) =>
+          socket.timeout(2000).emitWithAck(SystemEvent.Ping, {}),
+        ),
+      );
+      for (const events of deliveries.values()) expect(events).toEqual(moves);
+    }
+
+    beforeEach(async () => {
+      players.set('RED', (await connectGuest('Red submitter')).socket);
+      players.set('BLACK', (await connectGuest('Black submitter')).socket);
+      const room = accepted(
+        await request('RED', ClientEvent.CreateRoom, {
+          timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+          preferredSide: 'RED',
+        }),
+      );
+      const joined = accepted(
+        await request('BLACK', ClientEvent.JoinRoom, { roomId: room.roomId }),
+      );
+      if (!joined.matchId) throw new Error('Expected JoinRoom to start a match');
+      matchId = joined.matchId;
+      for (const [side, socket] of players) {
+        const events: MoveAcceptedPayload[] = [];
+        deliveries.set(side, events);
+        socket.on(ServerEvent.MoveAccepted, (payload) => events.push(payload));
+        const snapshot = accepted(await request(side, ClientEvent.JoinMatch, { matchId }));
+        expect(snapshot).toMatchObject({ version: 0, ply: 0, turn: 'RED', fen: INITIAL_FEN });
+        if (side === 'RED') initial = snapshot;
+      }
+    });
+
+    afterEach(() => {
+      for (const socket of players.values()) socket.close();
+      players.clear();
+      deliveries.clear();
+    });
+
+    it('returns the original Ack for concurrent duplicates and a later retry (UC-06 E3)', async () => {
+      const redMove = move('RED', 0);
+      const [first, duplicate] = await Promise.all([
+        submit('RED', redMove),
+        submit('RED', redMove),
+      ]);
+      const red = accepted(first);
+      expect(accepted(duplicate)).toEqual(red);
+      expect(red).toMatchObject({ moveId: redMove.moveId, side: 'RED', turn: 'BLACK' });
+      await expectCommitted(red);
+      await expectDeliveries(red);
+
+      const black = accepted(await submit('BLACK', move('BLACK', 1)));
+      expect(accepted(await submit('RED', redMove))).toEqual(red);
+      await expectCommitted(red, black);
+      await expectDeliveries(red, black);
+    });
+
+    it('rejects a valid Black move on Red’s turn without committing or broadcasting', async () => {
+      const before = await storedState();
+      const blackMove = move('BLACK', 0);
+      expectRejected(await submit('BLACK', blackMove), 'NOT_YOUR_TURN', blackMove, initial);
+      expect(await storedState()).toEqual(before);
+      await expectDeliveries();
+    });
+
+    it('returns the latest snapshot for an old version and accepts the move after resync', async () => {
+      const red = accepted(await submit('RED', move('RED', 0)));
+      const latest = accepted(await request('BLACK', ClientEvent.JoinMatch, { matchId }));
+      expect(latest).toMatchObject({
+        version: 1,
+        ply: 1,
+        turn: 'BLACK',
+        fen: red.fen,
+        stateHash: red.stateHash,
+        lastMove: { from: red.from, to: red.to },
+      });
+      const before = await storedState();
+      const blackMove = move('BLACK', 0);
+      expectRejected(await submit('BLACK', blackMove), 'STALE_STATE', blackMove, latest);
+      expect(await storedState()).toEqual(before);
+      await expectDeliveries(red);
+
+      const black = accepted(await submit('BLACK', { ...blackMove, version: latest.version }));
+      expect(black).toMatchObject({ moveId: blackMove.moveId, side: 'BLACK', turn: 'RED' });
+      await expectCommitted(red, black);
+      await expectDeliveries(red, black);
+    });
+
+    it('commits only one of two competing move IDs at the same version', async () => {
+      const first = move('RED', 0);
+      const second = { ...move('RED', 0), from: { file: 2, rank: 3 }, to: { file: 2, rank: 4 } };
+      const responses = await Promise.all([submit('RED', first), submit('RED', second)]);
+      const [winner] = responses.flatMap((ack) => (ack.ok ? [ack.data] : []));
+      expect(responses.filter((ack) => ack.ok)).toHaveLength(1);
+      expect([first.moveId, second.moveId]).toContain(winner.moveId);
+      const rejectedIndex = winner.moveId === first.moveId ? 1 : 0;
+      const latest = accepted(await request('RED', ClientEvent.JoinMatch, { matchId }));
+      expect(latest).toMatchObject({ version: 1, ply: 1, turn: 'BLACK', fen: winner.fen });
+      expectRejected(
+        responses[rejectedIndex],
+        'STALE_STATE',
+        [first, second][rejectedIndex],
+        latest,
+      );
+      await expectCommitted(winner);
+      await expectDeliveries(winner);
     });
   });
 
