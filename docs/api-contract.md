@@ -186,8 +186,7 @@ cannot commit. This recovery policy is an implementation choice: the Jira story 
 server deadlines but does not prescribe a restart mechanism.
 
 Only the transaction that changes a running match to TIMEOUT publishes `GameEnded`, after
-commit and within the same per-match publication queue. This is the minimal timeout
-integration pending SCRUM-171's general finalization API. As with `MoveAccepted`, publication
+commit and within the same per-match publication queue. As with `MoveAccepted`, publication
 assumes one gateway process and is best effort: there is no durable event outbox for a
 process failure between commit and emit. A subsequent `JoinMatch` reads the persisted result.
 
@@ -199,6 +198,27 @@ Emitted to `match:<matchId>` once the result is committed, exactly once per matc
 draw. Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13); a timeout
 loses for the side whose clock reached 0 (BR-14). A move that arrives after the deadline is
 answered `GAME_FINISHED` with the finished snapshot and triggers `GameEnded` (FR-18).
+
+Backend end triggers use `GameGateway.finalizeMatch(matchId, { winner, endReason })` to
+keep finalization and publication in the same per-match queue as moves and clock sweeps.
+This is an internal integration point, not a new socket event. Its caller must authorize
+the actor and validate the trigger (resignation, draw agreement or disconnect forfeiture).
+`MatchService.finalizeMatch` performs the transaction and emits the committed end through
+`endEvents`; the gateway forwards it to the match room. The repository uses the same row
+lock and finalization path for explicit ends, timeout and game-ending moves.
+
+Explicit finalization first checks the running clock under the same row lock, using one
+server instant. If the deadline has elapsed, `TIMEOUT` and the opponent's win take precedence
+over the requested reason, even before the next scheduler sweep.
+
+The first committed end wins: later calls return `{ finalized: false, match }` with the
+original result, version, frozen clocks and timestamp, without another write or event.
+`DRAW_AGREEMENT` requires `winner: null`; all other reasons require `RED` or `BLACK`.
+Stalemate is a loss, not a draw. No schema or event payload changes are required.
+New moves after finish return `GAME_FINISHED`; an identical retry of an already committed
+move still returns its original Ack, preserving the SubmitMove idempotency contract.
+Publication remains best effort without an outbox; retries do not republish after a
+commit-to-emit failure. A subsequent snapshot recovers the stored result.
 
 ### Mock backend
 
