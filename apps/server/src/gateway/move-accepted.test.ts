@@ -14,7 +14,7 @@ function fixture() {
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'guest' });
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
-    {} as RoomService,
+    { trackMatch: vi.fn().mockResolvedValue(null) } as unknown as RoomService,
     { submitMove, getSnapshot } as unknown as MatchService,
     new ClockScheduler(),
   );

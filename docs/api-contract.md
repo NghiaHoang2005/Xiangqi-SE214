@@ -229,3 +229,40 @@ Confirmed by the team on 2026-11-25:
 1. Nickname length 2–20 (`NICKNAME_MIN_LENGTH`, `NICKNAME_MAX_LENGTH`). The DB column allows 32.
 2. Join code alphabet without `0 O 1 I L U` (`JOIN_CODE_ALPHABET`).
 3. `SameSite=Lax`. It must become `None` (with `Secure`) if FE and BE are ever deployed on different sites.
+
+## Seat connection notification — `ConnectionState`
+
+`ServerEventPayloads.ConnectionState` is the exported `ConnectionStatePayload`:
+
+```ts
+{
+  matchId: string;
+  side: 'RED' | 'BLACK';
+  connectionState: 'RECONNECTING';
+  disconnectedAt: string;
+  policyDeadline: string;
+}
+```
+
+Both timestamps are server-generated ISO 8601 UTC strings, with milliseconds.
+`policyDeadline = new Date(Date.parse(disconnectedAt) + RECONNECT_GRACE_MS).toISOString()`;
+`RECONNECT_GRACE_MS` is 600000 (10 minutes). Repeated disconnect callbacks do not reset
+`disconnectedAt` or extend this deadline. The room seat remains the persistent source of truth.
+
+Only a transition from CONNECTED for an authenticated seat in an IN_PROGRESS room-backed
+match emits this notification. It goes to the opponent's connected sockets subscribed to
+that room or match, never spectators or the disconnected player's other sessions.
+A successful JoinMatch alone registers presence; JoinRoom is not required. Another live
+socket for the same guest and room-backed match suppresses the disconnect transition.
+Presence joins and disconnect callbacks are serialized per authenticated guest in the
+single gateway process, including joins still awaiting authorization. Waiting rooms keep
+DISCONNECTED and RoomUpdated behavior without ConnectionState notifications.
+
+The frontend banner can consume this event and side. Future session resumption and
+synchronization should use the persisted seat state and disconnectedAt; this event adds
+no resume authentication, catch-up snapshot/history, or new restore semantics. Existing
+JoinRoom seat restoration stays unchanged; JoinMatch continues to subscribe/read a snapshot.
+A future forfeit policy can consume the same persisted timestamp and grace constant.
+The deadline is informational: no scheduler, forfeit, clock pause, move, result or session
+mutation is performed by connection tracking. Finished matches emit no disconnect event.
+Multi-process presence would require shared socket membership and serialization before scaling.

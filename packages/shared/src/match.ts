@@ -117,3 +117,12 @@ export function isMoveRejection(
     error.details.snapshot !== null
   );
 }
+
+/** A seat lost its last socket; deadline is informational and does not end the match. */
+export interface ConnectionStatePayload {
+  matchId: string;
+  side: Side;
+  connectionState: 'RECONNECTING';
+  disconnectedAt: string;
+  policyDeadline: string;
+}
