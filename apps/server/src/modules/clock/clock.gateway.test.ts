@@ -35,7 +35,7 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
       timeoutEvents,
       submitMove,
       checkTimeout,
-      getSnapshot,
+      resumeMatch: async () => ({ snapshot: await getSnapshot(), roomId: null }),
       expiredMatchIds: vi.fn().mockResolvedValue(['match-a']),
     } as unknown as MatchService,
     {
