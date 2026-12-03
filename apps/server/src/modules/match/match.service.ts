@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import type { Match } from '@prisma/client';
+import type { Match, Prisma } from '@prisma/client';
 import {
+  evaluateGameEnd,
   generateLegalMoves,
   getPiece,
   isInCheck,
@@ -14,6 +15,7 @@ import {
   ErrorCode,
   isOnBoard,
   type ClockState,
+  type GameEndedPayload,
   type MoveAcceptedPayload,
   type MatchSnapshot,
   type TimeControl,
@@ -50,50 +52,53 @@ export class MatchService {
       if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
-      const players = await tx.guestSession.findMany({
-        where: {
-          guestId: {
-            in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
-          },
-        },
-        select: { guestId: true, nickname: true },
-      });
-      const player = (id: string | null) => {
-        const found = players.find((entry) => entry.guestId === id);
-        if (!found) throw new Error('Match is missing a player');
-        return found;
-      };
-      const last = await tx.move.findFirst({
-        where: { matchId: match.matchId },
-        orderBy: { ply: 'desc' },
-      });
-      const position = match.snapshot as unknown as Position;
-      const clocks = match.clocks as unknown as ClockState;
-      return {
-        matchId: match.matchId,
-        mode: match.mode,
-        version: match.version,
-        status: match.status,
-        timeControl: match.timeControl as unknown as TimeControl,
-        players: { RED: player(match.redGuestId), BLACK: player(match.blackGuestId) },
-        turn: match.turn,
-        fen: toFen(position),
-        stateHash: stateHash(position),
-        checkState:
-          last?.checkState ?? (isInCheck(position.board, position.turn) ? 'CHECK' : 'NONE'),
-        lastMove: last
-          ? { from: last.fromSquare as unknown as Square, to: last.toSquare as unknown as Square }
-          : null,
-        ply: last?.ply ?? 0,
-        clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
-        // Clock charging and increment are owned by SCRUM-167.
-        serverTime: new Date().toISOString(),
-        result:
-          match.status === 'FINISHED' && match.endReason
-            ? { winner: match.winner, endReason: match.endReason }
-            : null,
-      };
+      return this.buildSnapshot(tx, match);
     });
+  }
+
+  private async buildSnapshot(tx: Prisma.TransactionClient, match: Match): Promise<MatchSnapshot> {
+    const players = await tx.guestSession.findMany({
+      where: {
+        guestId: {
+          in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
+        },
+      },
+      select: { guestId: true, nickname: true },
+    });
+    const player = (id: string | null) => {
+      const found = players.find((entry) => entry.guestId === id);
+      if (!found) throw new Error('Match is missing a player');
+      return found;
+    };
+    const last = await tx.move.findFirst({
+      where: { matchId: match.matchId },
+      orderBy: { ply: 'desc' },
+    });
+    const position = match.snapshot as unknown as Position;
+    const clocks = match.clocks as unknown as ClockState;
+    return {
+      matchId: match.matchId,
+      mode: match.mode,
+      version: match.version,
+      status: match.status,
+      timeControl: match.timeControl as unknown as TimeControl,
+      players: { RED: player(match.redGuestId), BLACK: player(match.blackGuestId) },
+      turn: match.turn,
+      fen: toFen(position),
+      stateHash: stateHash(position),
+      checkState: last?.checkState ?? (isInCheck(position.board, position.turn) ? 'CHECK' : 'NONE'),
+      lastMove: last
+        ? { from: last.fromSquare as unknown as Square, to: last.toSquare as unknown as Square }
+        : null,
+      ply: last?.ply ?? 0,
+      clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
+      // Clock charging and increment are owned by SCRUM-167.
+      serverTime: new Date().toISOString(),
+      result:
+        match.status === 'FINISHED' && match.endReason
+          ? { winner: match.winner, endReason: match.endReason }
+          : null,
+    };
   }
 
   /** The gateway supplies the authenticated guest, never an identity from the request body. */
@@ -106,6 +111,7 @@ export class MatchService {
     if (!Number.isSafeInteger(request.version) || request.version < 0) invalid('version');
     const from = square(request.from, 'from');
     const to = square(request.to, 'to');
+    let snapshot: MatchSnapshot | undefined;
     const result = await this.repository.commitMove(
       request.matchId,
       request.version,
@@ -116,9 +122,16 @@ export class MatchService {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
       },
+      async (tx, match) => {
+        snapshot = await this.buildSnapshot(tx, match);
+      },
     );
-    // SCRUM-164 adds the authoritative rejection snapshot at this boundary.
-    if (result.status === 'rejected') throw new DomainException(result.code);
+    if (result.status === 'rejected') {
+      throw new DomainException(result.code, undefined, undefined, {
+        moveId: request.moveId,
+        snapshot: snapshot!,
+      });
+    }
 
     // Rebuild retries entirely from the persisted move, even if the match has advanced.
     const { move } = result;
@@ -141,7 +154,23 @@ export class MatchService {
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       committedAt: move.createdAt.toISOString(),
     };
-    return { payload, replayed: result.replayed };
+    // A retry never ends the match again: GameEnded is sent once, with the first commit.
+    const ended = result.replayed ? null : this.gameEnded(result.match);
+    return { payload, replayed: result.replayed, ended };
+  }
+
+  /** The GameEnded payload when `match` is finished, built from the committed row. */
+  private gameEnded(match: Match): GameEndedPayload | null {
+    if (match.status !== 'FINISHED' || !match.endReason || !match.endedAt) return null;
+    const clocks = match.clocks as unknown as ClockState;
+    return {
+      matchId: match.matchId,
+      version: match.version,
+      winner: match.winner,
+      endReason: match.endReason,
+      clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
+      endedAt: match.endedAt.toISOString(),
+    };
   }
 
   private decide(match: Match, guestId: string, from: Square, to: Square): MoveDecision {
@@ -162,6 +191,8 @@ export class MatchService {
       board: setPiece(setPiece(position.board, from, null), to, piece),
       turn: side === 'RED' ? 'BLACK' : 'RED',
     };
+    // Checkmate and stalemate both lose for the side that cannot move (BR-12, BR-13).
+    const { checkState, end } = evaluateGameEnd(next);
     return {
       kind: 'accept',
       capture: getPiece(position.board, to),
@@ -171,10 +202,11 @@ export class MatchService {
       },
       fen: toFen(next),
       stateHash: stateHash(next),
-      checkState: isInCheck(next.board, next.turn) ? 'CHECK' : 'NONE',
+      checkState,
       turn: next.turn,
       // SCRUM-167 owns elapsed time, increment and the next clock reference instant.
       clocks: match.clocks!,
+      ...(end ? { end } : {}),
     };
   }
 }

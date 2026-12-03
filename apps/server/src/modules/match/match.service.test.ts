@@ -1,5 +1,5 @@
 import type { Match, PrismaClient } from '@prisma/client';
-import { createInitialPosition, parseFen, stateHash, toFen } from '@xiangqi/rules';
+import { createInitialPosition, parseFen, stateHash, toFen, type Position } from '@xiangqi/rules';
 import { ErrorCode, type SubmitMoveRequest } from '@xiangqi/shared';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
@@ -17,6 +17,8 @@ function fixture() {
     matchId: randomUUID(),
     redGuestId: randomUUID(),
     blackGuestId: randomUUID(),
+    mode: 'PVP',
+    timeControl: { initialMinutes: 10, incrementSeconds: 0 },
     turn: 'RED',
     status: 'IN_PROGRESS',
     version: 0,
@@ -36,6 +38,12 @@ function fixture() {
       findUniqueOrThrow: vi.fn().mockResolvedValue(match),
       update: vi.fn().mockImplementation(async ({ data }) => ({ ...match, ...data })),
     },
+    guestSession: {
+      findMany: vi.fn().mockResolvedValue([
+        { guestId: match.redGuestId, nickname: 'Red' },
+        { guestId: match.blackGuestId, nickname: 'Black' },
+      ]),
+    },
     move: {
       findUnique: vi.fn().mockResolvedValue(null),
       findFirst: vi.fn().mockResolvedValue(null),
@@ -53,6 +61,113 @@ function fixture() {
 }
 
 describe('MatchService SubmitMove', () => {
+  it.each(['MOVE_ILLEGAL', 'NOT_YOUR_TURN', 'STALE_STATE', 'GAME_FINISHED'] as const)(
+    'returns %s with the complete locked snapshot through the failed Ack',
+    async (code) => {
+      const { service, match, request, tx, transaction } = fixture();
+      if (code === 'MOVE_ILLEGAL') request.to = { file: 1, rank: 3 };
+      if (code === 'NOT_YOUR_TURN') {
+        match.turn = 'BLACK';
+        match.snapshot = parseFen(toFen(createInitialPosition()).replace(/ w$/, ' b')) as never;
+      }
+      if (code === 'STALE_STATE') match.version = 3;
+      if (code === 'GAME_FINISHED') {
+        Object.assign(match, { status: 'FINISHED', winner: 'BLACK', endReason: 'RESIGN' });
+      }
+      const before = JSON.stringify(match);
+      const { runHandler } = await import('../../gateway/run-handler');
+      const ack = await runHandler({ requestId: 'rejected-request' }, () =>
+        service.submitMove(match.redGuestId!, request),
+      );
+      expect(ack).toEqual({
+        ok: false,
+        requestId: 'rejected-request',
+        error: {
+          code,
+          message: code,
+          requestId: 'rejected-request',
+          details: {
+            moveId: request.moveId,
+            snapshot: {
+              matchId: match.matchId,
+              mode: 'PVP',
+              timeControl: match.timeControl,
+              version: match.version,
+              status: match.status,
+              players: {
+                RED: { guestId: match.redGuestId, nickname: 'Red' },
+                BLACK: { guestId: match.blackGuestId, nickname: 'Black' },
+              },
+              turn: match.turn,
+              fen: toFen(match.snapshot as unknown as Position),
+              stateHash: stateHash(match.snapshot as unknown as Position),
+              checkState: 'NONE',
+              lastMove: null,
+              ply: 0,
+              clocks: { redMs: 600_000, blackMs: 600_000 },
+              serverTime: expect.any(String),
+              result: code === 'GAME_FINISHED' ? { winner: 'BLACK', endReason: 'RESIGN' } : null,
+            },
+          },
+        },
+      });
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(tx.move.create).not.toHaveBeenCalled();
+      expect(tx.match.update).not.toHaveBeenCalled();
+      expect(JSON.stringify(match)).toBe(before);
+    },
+  );
+
+  it('materializes lastMove and players before releasing the decision lock', async () => {
+    const { service, match, request, tx, transaction } = fixture();
+    request.version = 9;
+    const lastMove = { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } };
+    tx.move.findFirst.mockResolvedValue({
+      ply: 7,
+      fromSquare: lastMove.from,
+      toSquare: lastMove.to,
+      checkState: 'CHECK',
+    });
+    let locked = false;
+    tx.guestSession.findMany.mockImplementation(async () => {
+      expect(locked).toBe(true);
+      return [
+        { guestId: match.redGuestId, nickname: 'Red' },
+        { guestId: match.blackGuestId, nickname: 'Black' },
+      ];
+    });
+    transaction.mockImplementation(async (work) => {
+      locked = true;
+      const result = await work(tx);
+      locked = false;
+      Object.assign(match, { version: 10, turn: 'BLACK' });
+      return result;
+    });
+    await expect(service.submitMove(match.redGuestId!, request)).rejects.toMatchObject({
+      code: 'STALE_STATE',
+      details: { snapshot: { version: 0, turn: 'RED', lastMove, ply: 7, checkState: 'CHECK' } },
+    });
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['anonymous', 'outsider', 'missing'])(
+    'does not disclose rejection details to %s',
+    async (sender) => {
+      const { service, match, request, tx } = fixture();
+      if (sender === 'missing') tx.$queryRaw.mockResolvedValue([]);
+      const guestId =
+        sender === 'anonymous' ? '' : sender === 'outsider' ? randomUUID() : match.redGuestId!;
+      const { runHandler } = await import('../../gateway/run-handler');
+      const ack = await runHandler(undefined, () => service.submitMove(guestId, request));
+      expect(ack.ok).toBe(false);
+      if (ack.ok) throw new Error('Expected denial');
+      expect(ack.error.code).toBe(sender === 'missing' ? 'NOT_FOUND' : 'ACCESS_DENIED');
+      expect(ack.error.details).toBeUndefined();
+      expect(tx.guestSession.findMany).not.toHaveBeenCalled();
+      expect(tx.move.findFirst).not.toHaveBeenCalled();
+    },
+  );
+
   it('reduces the locked position and persists the complete move and snapshot', async () => {
     const { service, match, request, tx } = fixture();
     const before = JSON.stringify(match.snapshot);
@@ -192,12 +307,91 @@ describe('MatchService SubmitMove', () => {
     tx.move.findUnique.mockResolvedValue(await tx.move.create.mock.results[0].value);
     Object.assign(match, { version: 9, turn: 'RED', status: 'FINISHED' });
     const retry = await service.submitMove(match.redGuestId!, request);
-    expect(retry).toEqual({ payload: first.payload, replayed: true });
+    expect(retry).toEqual({ payload: first.payload, replayed: true, ended: null });
     expect(tx.move.create).toHaveBeenCalledTimes(1);
     expect(tx.match.update).toHaveBeenCalledTimes(1);
     await expect(
       service.submitMove(match.redGuestId!, { ...request, to: { file: 2, rank: 4 } }),
     ).rejects.toMatchObject({ code: ErrorCode.VALIDATION_FAILED, details: { field: 'moveId' } });
+  });
+
+  describe('game end', () => {
+    // RED general at e0 (4,0); BLACK general at d9. BLACK chariots cover d, f and rank 1,
+    // so the RED general has no exit. A RED chariot on the e file can still move.
+    function cornered(redChariot: { file: number; rank: number }) {
+      const board: Position['board'] = Array.from({ length: 90 }, () => null);
+      const put = (file: number, rank: number, piece: NonNullable<Position['board'][number]>) => {
+        board[rank * 9 + file] = piece;
+      };
+      put(4, 0, { type: 'GENERAL', side: 'RED' });
+      put(3, 9, { type: 'GENERAL', side: 'BLACK' });
+      put(3, 2, { type: 'CHARIOT', side: 'BLACK' });
+      put(5, 2, { type: 'CHARIOT', side: 'BLACK' });
+      put(0, 1, { type: 'CHARIOT', side: 'BLACK' });
+      put(8, 5, { type: 'CHARIOT', side: 'BLACK' });
+      put(redChariot.file, redChariot.rank, { type: 'CHARIOT', side: 'RED' });
+      return { board, turn: 'BLACK' } as Position;
+    }
+
+    it.each([
+      // BLACK chariot 8,5 -> 4,5 checks along the e file; the RED chariot at 8,8 cannot block.
+      ['CHECKMATE', { file: 8, rank: 8 }, { file: 8, rank: 5 }, { file: 4, rank: 5 }],
+      // BLACK captures the last RED chariot: RED is not in check but cannot move.
+      ['STALEMATE', { file: 8, rank: 4 }, { file: 8, rank: 5 }, { file: 8, rank: 4 }],
+    ] as const)(
+      'finishes the match on %s and returns GameEnded once',
+      async (reason, red, from, to) => {
+        const { service, match, request, tx } = fixture();
+        Object.assign(match, { turn: 'BLACK', snapshot: cornered(red) });
+        const { payload, ended } = await service.submitMove(match.blackGuestId!, {
+          ...request,
+          from,
+          to,
+        });
+        expect(payload).toMatchObject({
+          side: 'BLACK',
+          turn: 'RED',
+          checkState: reason,
+          version: 1,
+        });
+        expect(tx.match.update).toHaveBeenCalledWith({
+          where: { matchId: match.matchId },
+          data: expect.objectContaining({
+            status: 'FINISHED',
+            winner: 'BLACK',
+            endReason: reason,
+            endedAt: expect.any(Date),
+            version: 1,
+          }),
+        });
+        expect(ended).toEqual({
+          matchId: match.matchId,
+          version: 1,
+          winner: 'BLACK',
+          endReason: reason,
+          clocks: { redMs: 600_000, blackMs: 600_000 },
+          endedAt: expect.any(String),
+        });
+
+        tx.move.findUnique.mockResolvedValue(await tx.move.create.mock.results[0].value);
+        const retry = await service.submitMove(match.blackGuestId!, { ...request, from, to });
+        expect(retry).toEqual({ payload, replayed: true, ended: null });
+      },
+    );
+
+    it('keeps the match in progress when the checked side can still answer', async () => {
+      const { service, match, request, tx } = fixture();
+      // The RED chariot at 0,3 can block on 4,3.
+      Object.assign(match, { turn: 'BLACK', snapshot: cornered({ file: 0, rank: 3 }) });
+      const { payload, ended } = await service.submitMove(match.blackGuestId!, {
+        ...request,
+        from: { file: 8, rank: 5 },
+        to: { file: 4, rank: 5 },
+      });
+      expect(payload.checkState).toBe('CHECK');
+      expect(ended).toBeNull();
+      expect(tx.match.update.mock.calls[0][0].data).not.toHaveProperty('status');
+    });
   });
 
   it('supports Black without deriving side or ply from version', async () => {
@@ -232,6 +426,40 @@ describe('SubmitMove gateway boundary', () => {
     );
     return { instance, client, requireGuest };
   }
+
+  it.each(['MOVE_ILLEGAL', 'NOT_YOUR_TURN', 'STALE_STATE', 'GAME_FINISHED'] as const)(
+    'does not broadcast %s and allows the next operation in the match queue',
+    async (code) => {
+      const { service, request, match } = fixture();
+      if (code === 'MOVE_ILLEGAL') request.to = { file: 1, rank: 3 };
+      if (code === 'NOT_YOUR_TURN') match.turn = 'BLACK';
+      if (code === 'STALE_STATE') request.version = 9;
+      if (code === 'GAME_FINISHED') match.status = 'FINISHED';
+      const { instance, client, requireGuest } = gateway(service);
+      requireGuest.mockResolvedValue({ guestId: match.redGuestId });
+      const emit = vi.fn();
+      const to = vi.fn().mockReturnValue({ emit });
+      instance.server = { to } as never;
+      request.requestId = 'rejection-id';
+      expect(await instance.submitMove(client, request)).toMatchObject({
+        ok: false,
+        requestId: 'rejection-id',
+        error: {
+          code,
+          requestId: 'rejection-id',
+          details: { moveId: request.moveId, snapshot: { matchId: match.matchId, version: 0 } },
+        },
+      });
+      expect(to).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+      match.status = 'IN_PROGRESS';
+      match.turn = 'RED';
+      request.version = 0;
+      request.to = { file: 0, rank: 4 };
+      expect(await instance.submitMove(client, request)).toMatchObject({ ok: true });
+      expect(emit).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('reauthenticates and uses the authenticated identity', async () => {
     const submitMove = vi.fn().mockResolvedValue({ payload: { version: 1 }, replayed: false });

@@ -113,6 +113,7 @@ export class MatchRepository {
     submission: MoveSubmission,
     decide: (match: Match) => MoveDecision,
     authorize?: (match: Match) => void,
+    onRejected?: (tx: Prisma.TransactionClient, match: Match) => Promise<void>,
   ): Promise<CommitResult> {
     return this.withLockedMatch(matchId, async (tx, match) => {
       // Authorization also applies to retries and rejections, before exposing stored state.
@@ -137,18 +138,27 @@ export class MatchRepository {
         return { status: 'accepted', move: existing, match, replayed: true };
       }
 
+      // Materialize rejection details while the decision's row lock is still held.
+      const reject = async (
+        code: MoveRejectionCode,
+        rejectedMatch: Match,
+      ): Promise<CommitResult> => {
+        await onRejected?.(tx, rejectedMatch);
+        return { status: 'rejected', code, match: rejectedMatch };
+      };
+
       if (match.status !== 'IN_PROGRESS') {
-        return { status: 'rejected', code: ErrorCode.GAME_FINISHED, match };
+        return reject(ErrorCode.GAME_FINISHED, match);
       }
       if (match.version !== expectedVersion) {
-        return { status: 'rejected', code: ErrorCode.STALE_STATE, match };
+        return reject(ErrorCode.STALE_STATE, match);
       }
 
       const decision = decide(match);
       const now = new Date();
 
       if (decision.kind === 'reject') {
-        if (!decision.end) return { status: 'rejected', code: decision.code, match };
+        if (!decision.end) return reject(decision.code, match);
         const ended = await tx.match.update({
           where: { matchId },
           data: {
@@ -157,7 +167,7 @@ export class MatchRepository {
             version: { increment: 1 },
           },
         });
-        return { status: 'rejected', code: decision.code, match: ended };
+        return reject(decision.code, ended);
       }
 
       const version = match.version + 1;
