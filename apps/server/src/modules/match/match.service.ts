@@ -27,7 +27,6 @@ import { DomainException } from '../../common/domain.exception';
 import { MatchRepository, type MoveDecision } from './match.repository';
 import { ClockService } from '../clock/clock.service';
 import { EventEmitter } from 'node:events';
-import type { GameEndedPayload } from '@xiangqi/shared';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -48,11 +47,14 @@ export class MatchService {
 
   constructor(
     private readonly repository: MatchRepository,
-    private readonly clock: ClockService = new ClockService(),
+    private readonly clock: ClockService,
   ) {}
 
-  runningMatches() {
-    return this.repository.runningMatches();
+  /** Lock-free pre-filter; checkTimeout re-checks each candidate under the row lock. */
+  async expiredMatchIds(): Promise<string[]> {
+    const now = this.clock.now();
+    const running = await this.repository.runningMatches();
+    return running.filter((match) => this.clock.expired(match, now)).map(({ matchId }) => matchId);
   }
 
   private publishTimeout(match: Match): void {

@@ -2,6 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasTestDb, resetTestDatabase } from '../../test/test-db';
+import { ClockService } from '../clock/clock.service';
 import { MatchRepository, type AcceptedMove, type MoveSubmission } from './match.repository';
 
 const TC = { initialMinutes: 10, incrementSeconds: 5 };
@@ -26,7 +27,7 @@ describe.skipIf(!hasTestDb)('MatchRepository.commitMove (SRS 3.3)', () => {
 
   beforeAll(async () => {
     db = await resetTestDatabase();
-    repository = new MatchRepository(db);
+    repository = new MatchRepository(db, new ClockService());
   });
 
   afterAll(async () => {

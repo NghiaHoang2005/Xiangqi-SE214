@@ -10,6 +10,7 @@ import type { GuestSessionService } from '../auth/guest-session.service';
 import type { RoomService } from '../room/room.service';
 import { MatchRepository } from './match.repository';
 import { MatchService } from './match.service';
+import { ClockScheduler } from '../clock/clock.scheduler';
 import { ClockService } from '../clock/clock.service';
 
 function fixture() {
@@ -529,6 +530,7 @@ describe('SubmitMove gateway boundary', () => {
       { require: requireGuest } as unknown as GuestSessionService,
       {} as RoomService,
       service,
+      new ClockScheduler(),
     );
     return { instance, client, requireGuest };
   }
@@ -617,4 +619,33 @@ describe('SubmitMove gateway boundary', () => {
       );
     },
   );
+});
+
+describe('MatchService timeout pre-filter', () => {
+  it('returns only matches whose side to move has run out, without locking', async () => {
+    const clock = new ClockService();
+    vi.spyOn(clock, 'now').mockReturnValue(new Date('2026-11-29T10:05:00.000Z'));
+    const clocks = (redMs: number, blackMs = 600_000) => ({
+      redMs,
+      blackMs,
+      turnStartedAt: '2026-11-29T10:00:00.000Z',
+    });
+    const runningMatches = vi.fn().mockResolvedValue([
+      { matchId: 'expired', status: 'IN_PROGRESS', turn: 'RED', clocks: clocks(300_000) },
+      { matchId: 'time-left', status: 'IN_PROGRESS', turn: 'RED', clocks: clocks(300_001) },
+      {
+        matchId: 'black-to-move',
+        status: 'IN_PROGRESS',
+        turn: 'BLACK',
+        clocks: clocks(0, 300_001),
+      },
+    ]);
+    const withLockedMatch = vi.fn();
+    const service = new MatchService(
+      { runningMatches, withLockedMatch } as unknown as MatchRepository,
+      clock,
+    );
+    expect(await service.expiredMatchIds()).toEqual(['expired']);
+    expect(withLockedMatch).not.toHaveBeenCalled();
+  });
 });

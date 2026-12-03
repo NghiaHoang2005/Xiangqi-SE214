@@ -175,8 +175,10 @@ stored reference. `move.created_at` uses the same server instant as `clock_after
 
 A non-overlapping scheduler sweep runs immediately at startup and every 250 ms. It queries
 all `IN_PROGRESS` matches from PostgreSQL, including matches persisted before a restart;
-elapsed downtime counts against the running side. Each candidate enters the gateway's
-per-match queue and is re-read under the row lock before deciding TIMEOUT. No per-turn
+elapsed downtime counts against the running side. The sweep reads clocks without a lock
+and keeps only matches whose running side is already at zero. Those candidates are checked
+in parallel: each one enters the gateway's per-match queue and is re-read under the row
+lock before TIMEOUT is decided. No per-turn
 timer can finish a later turn. Finished matches leave the candidate set; shutdown clears
 the sweep timer and waits for in-flight work. Timeout detection can lag the deadline by
 the sweep interval plus queue/database latency, but a move decided at or after the deadline

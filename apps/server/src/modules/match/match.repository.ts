@@ -12,7 +12,7 @@ import type {
 import { ErrorCode, type MoveRejectionCode, type Piece, type Square } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
-import { ClockService } from '../clock/clock.service';
+import { ClockService, type ClockedMatch } from '../clock/clock.service';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -60,6 +60,8 @@ export interface RejectedMove {
 
 export type MoveDecision = AcceptedMove | RejectedMove;
 
+export type RunningMatch = ClockedMatch & Pick<Match, 'matchId'>;
+
 /**
  * `match` is the row after the transaction, so the caller can build the Ack or the
  * MoveRejected snapshot from it (docs/api-contract.md section 6).
@@ -84,11 +86,14 @@ const finished = (end: MatchEnd, now: Date) => ({
 export class MatchRepository {
   constructor(
     @Inject(PrismaService) private readonly db: PrismaClient,
-    private readonly clock: ClockService = new ClockService(),
+    private readonly clock: ClockService,
   ) {}
 
-  runningMatches() {
-    return this.db.match.findMany({ where: { status: 'IN_PROGRESS' }, select: { matchId: true } });
+  runningMatches(): Promise<RunningMatch[]> {
+    return this.db.match.findMany({
+      where: { status: 'IN_PROGRESS' },
+      select: { matchId: true, status: true, turn: true, clocks: true },
+    });
   }
 
   /** Caller holds the row lock. Re-reading under that lock makes stale sweeps harmless. */

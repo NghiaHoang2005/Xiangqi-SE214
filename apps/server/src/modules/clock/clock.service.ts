@@ -6,6 +6,8 @@ export interface StoredClocks extends ClockState {
   turnStartedAt: string;
 }
 
+export type ClockedMatch = Pick<Match, 'status' | 'turn' | 'clocks'>;
+
 /** All clock decisions use one server instant, supplied explicitly under the match lock. */
 @Injectable()
 export class ClockService {
@@ -13,7 +15,7 @@ export class ClockService {
     return new Date();
   }
 
-  remaining(match: Match, now: Date): ClockState {
+  remaining(match: ClockedMatch, now: Date): ClockState {
     const stored = match.clocks as unknown as StoredClocks;
     const clocks = { redMs: stored.redMs, blackMs: stored.blackMs };
     if (match.status !== 'IN_PROGRESS') return clocks;
@@ -24,14 +26,14 @@ export class ClockService {
     return clocks;
   }
 
-  expired(match: Match, now: Date): boolean {
+  expired(match: ClockedMatch, now: Date): boolean {
     const clocks = this.remaining(match, now);
     return (
       match.status === 'IN_PROGRESS' && clocks[match.turn === 'RED' ? 'redMs' : 'blackMs'] === 0
     );
   }
 
-  afterMove(match: Match, now: Date): StoredClocks {
+  afterMove(match: ClockedMatch & Pick<Match, 'timeControl'>, now: Date): StoredClocks {
     const clocks = this.remaining(match, now);
     const control = match.timeControl as unknown as TimeControl;
     clocks[match.turn === 'RED' ? 'redMs' : 'blackMs'] += control.incrementSeconds * 1000;

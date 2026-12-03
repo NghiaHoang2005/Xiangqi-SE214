@@ -76,20 +76,23 @@ export class GameGateway
     private readonly guestSessions: GuestSessionService,
     private readonly rooms: RoomService,
     private readonly matches: MatchService,
-    private readonly clockScheduler: ClockScheduler = new ClockScheduler(),
+    private readonly clockScheduler: ClockScheduler,
   ) {}
 
   afterInit(server: Server): void {
     this.matches.timeoutEvents.on('timeout', this.publishTimeout);
     this.clockScheduler.start(async () => {
-      const running = await this.matches.runningMatches();
-      for (const { matchId } of running) {
-        try {
-          await this.inMatchOrder(matchId, () => this.matches.checkTimeout(matchId));
-        } catch {
-          this.logger.warn(`Clock timeout check failed matchId=${matchId}`);
+      const expired = await this.matches.expiredMatchIds();
+      const results = await Promise.allSettled(
+        expired.map((matchId) =>
+          this.inMatchOrder(matchId, () => this.matches.checkTimeout(matchId)),
+        ),
+      );
+      results.forEach((result, i) => {
+        if (result.status === 'rejected') {
+          this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
         }
-      }
+      });
     });
     server.use((client, next) => {
       const token = readGuestSessionToken(client.handshake.headers.cookie);

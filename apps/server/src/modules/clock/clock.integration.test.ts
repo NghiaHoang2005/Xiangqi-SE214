@@ -57,8 +57,8 @@ describe.skipIf(!hasTestDb)('Clock transactions (PostgreSQL)', () => {
   }
 
   it('recovers a persisted running match, ends once without a move, and ignores old checks after finish', async () => {
-    const { match, service, repository, published } = await fixture();
-    expect(await repository.runningMatches()).toContainEqual({ matchId: match.matchId });
+    const { match, service, published } = await fixture();
+    expect(await service.expiredMatchIds()).toContain(match.matchId);
     await Promise.all([service.checkTimeout(match.matchId), service.checkTimeout(match.matchId)]);
     await service.checkTimeout(match.matchId);
     expect(published).toHaveBeenCalledTimes(1);
@@ -75,7 +75,7 @@ describe.skipIf(!hasTestDb)('Clock transactions (PostgreSQL)', () => {
       endReason: 'TIMEOUT',
     });
     expect(await db.move.count({ where: { matchId: match.matchId } })).toBe(0);
-    expect(await repository.runningMatches()).not.toContainEqual({ matchId: match.matchId });
+    expect(await service.expiredMatchIds()).not.toContain(match.matchId);
   });
 
   it.each([false, true])(
