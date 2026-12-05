@@ -31,6 +31,7 @@ import {
 import type { Server, Socket } from 'socket.io';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
+import type { MatchEnd } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
@@ -59,7 +60,7 @@ export class GameGateway
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
   private readonly matchOperations = new Map<string, Promise<unknown>>();
-  private readonly publishTimeout = (payload: GameEndedPayload): void => {
+  private readonly publishEnded = (payload: GameEndedPayload): void => {
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
     } catch {
@@ -80,7 +81,7 @@ export class GameGateway
   ) {}
 
   afterInit(server: Server): void {
-    this.matches.timeoutEvents.on('timeout', this.publishTimeout);
+    this.matches.endEvents.on('ended', this.publishEnded);
     this.clockScheduler.start(async () => {
       const expired = await this.matches.expiredMatchIds();
       const results = await Promise.allSettled(
@@ -115,7 +116,7 @@ export class GameGateway
   async onModuleDestroy(): Promise<void> {
     await this.clockScheduler.onModuleDestroy();
     await Promise.allSettled(this.matchOperations.values());
-    this.matches.timeoutEvents.off('timeout', this.publishTimeout);
+    this.matches.endEvents.off('ended', this.publishEnded);
     clearInterval(this.expiryTimer);
     await this.expiryRun;
   }
@@ -241,6 +242,11 @@ export class GameGateway
         return result.payload;
       });
     });
+  }
+
+  /** Trusted backend entry point for future end triggers; no client event is exposed. */
+  finalizeMatch(matchId: string, end: MatchEnd) {
+    return this.inMatchOrder(matchId, () => this.matches.finalizeMatch(matchId, end));
   }
 
   private async inMatchOrder<T>(matchId: unknown, work: () => Promise<T>): Promise<T> {

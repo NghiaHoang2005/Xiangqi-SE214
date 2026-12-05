@@ -24,7 +24,12 @@ import {
   type SubmitMoveRequest,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
-import { MatchRepository, type MoveDecision, type RunningMatch } from './match.repository';
+import {
+  MatchRepository,
+  type MoveDecision,
+  type RunningMatch,
+  type MatchEnd,
+} from './match.repository';
 import { ClockService } from '../clock/clock.service';
 import { EventEmitter } from 'node:events';
 
@@ -43,7 +48,7 @@ function square(value: unknown, field: string): Square {
 
 @Injectable()
 export class MatchService {
-  readonly timeoutEvents = new EventEmitter();
+  readonly endEvents = new EventEmitter();
   private readonly logger = new Logger(MatchService.name);
 
   constructor(
@@ -68,23 +73,23 @@ export class MatchService {
     }
   }
 
-  private publishTimeout(match: Match): void {
-    const payload: GameEndedPayload = {
-      matchId: match.matchId,
-      version: match.version,
-      winner: match.winner,
-      endReason: 'TIMEOUT',
-      clocks: this.clock.remaining(match, match.endedAt!),
-      endedAt: match.endedAt!.toISOString(),
-    };
-    this.timeoutEvents.emit('timeout', payload);
+  /** Trusted backend integration point; callers own trigger validation and authorization. */
+  async finalizeMatch(matchId: string, end: MatchEnd) {
+    const result = await this.repository.finalizeMatch(matchId, end);
+    if (result.finalized) this.publishEnded(result.match);
+    return result;
+  }
+
+  private publishEnded(match: Match): void {
+    const payload = this.gameEnded(match);
+    if (payload) this.endEvents.emit('ended', payload);
   }
 
   async checkTimeout(matchId: string): Promise<void> {
     const ended = await this.repository.withLockedMatch(matchId, (tx, match) =>
       this.repository.timeoutLocked(tx, match, this.clock.now()),
     );
-    if (ended) this.publishTimeout(ended);
+    if (ended) this.publishEnded(ended);
   }
 
   async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
@@ -101,7 +106,7 @@ export class MatchService {
       ended = await this.repository.timeoutLocked(tx, match, now);
       return this.buildSnapshot(tx, ended ?? match, now);
     });
-    if (ended) this.publishTimeout(ended);
+    if (ended) this.publishEnded(ended);
     return snapshot;
   }
 
@@ -180,7 +185,7 @@ export class MatchService {
       true,
     );
     if (result.status === 'rejected') {
-      if (result.timedOut) this.publishTimeout(result.match);
+      if (result.timedOut || result.finalized) this.publishEnded(result.match);
       throw new DomainException(result.code, undefined, undefined, {
         moveId: request.moveId,
         snapshot: snapshot!,
