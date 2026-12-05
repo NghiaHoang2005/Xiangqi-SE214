@@ -1,5 +1,6 @@
 import type { Ack, RequestEnvelope } from '@xiangqi/shared';
 import { resolveRequestId } from '../common/request-id';
+import { StructuredLogger, logContext, errorDiagnostic } from '../common/structured-logger';
 import { toApiError } from '../common/to-api-error';
 
 /**
@@ -11,9 +12,16 @@ export async function runHandler<T>(
   fn: (requestId: string) => T | Promise<T>,
 ): Promise<Ack<T>> {
   const requestId = resolveRequestId(payload?.requestId);
-  try {
-    return { ok: true, requestId, data: await fn(requestId) };
-  } catch (err) {
-    return { ok: false, requestId, error: toApiError(err, requestId).body };
-  }
+  return logContext.run({ requestId }, async () => {
+    try {
+      return { ok: true, requestId, data: await fn(requestId) };
+    } catch (err) {
+      const error = toApiError(err, requestId).body;
+      new StructuredLogger('Socket').error('REQUEST_FAILED', {
+        reasonCode: error.code,
+        diagnostic: error.code === 'INTERNAL_ERROR' ? errorDiagnostic(err) : undefined,
+      });
+      return { ok: false, requestId, error };
+    }
+  });
 }

@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { StructuredLogger, setVerifiedMatchId } from '../../common/structured-logger';
+import { Injectable } from '@nestjs/common';
 import type { Match, Prisma } from '@prisma/client';
 import {
   evaluateGameEnd,
@@ -44,7 +45,7 @@ function square(value: unknown, field: string): Square {
 @Injectable()
 export class MatchService {
   readonly timeoutEvents = new EventEmitter();
-  private readonly logger = new Logger(MatchService.name);
+  private readonly logger = new StructuredLogger(MatchService.name);
 
   constructor(
     private readonly repository: MatchRepository,
@@ -63,7 +64,10 @@ export class MatchService {
     try {
       return this.clock.expired(match, now);
     } catch {
-      this.logger.warn(`Clock timeout pre-filter skipped matchId=${match.matchId}`);
+      this.logger.warn('CLOCK_ROW_INVALID', {
+        matchId: match.matchId,
+        reasonCode: 'CLOCK_ROW_INVALID',
+      });
       return false;
     }
   }
@@ -97,6 +101,7 @@ export class MatchService {
       if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
+      setVerifiedMatchId(match.matchId);
       const now = this.clock.now();
       ended = await this.repository.timeoutLocked(tx, match, now);
       return this.buildSnapshot(tx, ended ?? match, now);
@@ -173,6 +178,7 @@ export class MatchService {
         if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
+        setVerifiedMatchId(match.matchId);
       },
       async (tx, match, now) => {
         snapshot = await this.buildSnapshot(tx, match, now);
