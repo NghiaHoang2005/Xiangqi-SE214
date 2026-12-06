@@ -9,7 +9,13 @@ import type {
   PrismaClient,
   Side,
 } from '@prisma/client';
-import { ErrorCode, type MoveRejectionCode, type Piece, type Square } from '@xiangqi/shared';
+import {
+  END_REASONS,
+  ErrorCode,
+  type MoveRejectionCode,
+  type Piece,
+  type Square,
+} from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { ClockService, type ClockedMatch } from '../clock/clock.service';
@@ -68,19 +74,18 @@ export type RunningMatch = ClockedMatch & Pick<Match, 'matchId'>;
  */
 export type CommitResult =
   | { status: 'accepted'; move: Move; match: Match; replayed: boolean }
-  | { status: 'rejected'; code: MoveRejectionCode; match: Match; timedOut?: boolean };
+  | {
+      status: 'rejected';
+      code: MoveRejectionCode;
+      match: Match;
+      timedOut?: boolean;
+      finalized?: boolean;
+    };
 
 const sameSquare = (stored: Prisma.JsonValue, square: Square) => {
   const s = stored as Partial<Square> | null;
   return s?.file === square.file && s?.rank === square.rank;
 };
-
-const finished = (end: MatchEnd, now: Date) => ({
-  status: 'FINISHED' as const,
-  winner: end.winner,
-  endReason: end.endReason,
-  endedAt: now,
-});
 
 @Injectable()
 export class MatchRepository {
@@ -103,12 +108,58 @@ export class MatchRepository {
     now: Date,
   ): Promise<Match | null> {
     if (!this.clock.expired(match, now)) return null;
+    return this.finalizeLocked(
+      tx,
+      match,
+      { winner: match.turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' },
+      now,
+    );
+  }
+
+  /** Internal callers must validate the trigger and authorize its actor before finalizing. */
+  async finalizeMatch(matchId: string, end: MatchEnd) {
+    return this.withLockedMatch(matchId, async (tx, match) => {
+      const now = this.clock.now();
+      // An elapsed deadline takes precedence even before the next scheduler sweep.
+      const ended =
+        (await this.timeoutLocked(tx, match, now)) ??
+        (await this.finalizeLocked(tx, match, end, now));
+      return { match: ended ?? match, finalized: ended !== null };
+    });
+  }
+
+  /** Caller holds the row lock; null means another end already won, with no write. */
+  async finalizeLocked(
+    tx: Prisma.TransactionClient,
+    match: Match,
+    end: MatchEnd,
+    now: Date,
+    moveState?: Pick<AcceptedMove, 'snapshot' | 'clocks' | 'turn'>,
+    clocks?: Prisma.InputJsonValue,
+  ): Promise<Match | null> {
+    if (match.status !== 'IN_PROGRESS') return null;
+    if (
+      !(END_REASONS as readonly string[]).includes(end.endReason) ||
+      (end.endReason === 'DRAW_AGREEMENT'
+        ? end.winner !== null
+        : end.winner !== 'RED' && end.winner !== 'BLACK')
+    ) {
+      throw new DomainException(ErrorCode.VALIDATION_FAILED, 'Invalid match result');
+    }
     return tx.match.update({
       where: { matchId: match.matchId },
       data: {
-        ...finished({ winner: match.turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' }, now),
-        clocks: { ...this.clock.remaining(match, now), turnStartedAt: now.toISOString() },
-        version: { increment: 1 },
+        ...(moveState ? { snapshot: moveState.snapshot, turn: moveState.turn } : {}),
+        status: 'FINISHED',
+        winner: end.winner,
+        endReason: end.endReason,
+        endedAt: now,
+        clocks: moveState?.clocks ??
+          clocks ?? {
+            ...this.clock.remaining(match, now),
+            turnStartedAt: now.toISOString(),
+          },
+        version: moveState ? match.version + 1 : { increment: 1 },
       },
     });
   }
@@ -194,15 +245,15 @@ export class MatchRepository {
 
       if (decision.kind === 'reject') {
         if (!decision.end) return reject(decision.code, match);
-        const ended = await tx.match.update({
-          where: { matchId },
-          data: {
-            ...finished(decision.end, now),
-            clocks: decision.end.clocks,
-            version: { increment: 1 },
-          },
-        });
-        return reject(decision.code, ended);
+        const ended = await this.finalizeLocked(
+          tx,
+          match,
+          decision.end,
+          now,
+          undefined,
+          decision.end.clocks,
+        );
+        return { ...(await reject(decision.code, ended!)), finalized: true };
       }
 
       const version = match.version + 1;
@@ -229,16 +280,17 @@ export class MatchRepository {
           createdAt: now,
         },
       });
-      const updated = await tx.match.update({
-        where: { matchId },
-        data: {
-          snapshot: decision.snapshot,
-          clocks: decision.clocks,
-          turn: decision.turn,
-          version,
-          ...(decision.end ? finished(decision.end, now) : {}),
-        },
-      });
+      const updated = decision.end
+        ? (await this.finalizeLocked(tx, match, decision.end, now, decision))!
+        : await tx.match.update({
+            where: { matchId },
+            data: {
+              snapshot: decision.snapshot,
+              clocks: decision.clocks,
+              turn: decision.turn,
+              version,
+            },
+          });
       return { status: 'accepted', move, match: updated, replayed: false };
     });
   }

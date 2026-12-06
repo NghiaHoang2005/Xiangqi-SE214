@@ -1,0 +1,200 @@
+import type { Match, PrismaClient } from '@prisma/client';
+import { createInitialPosition } from '@xiangqi/rules';
+import { END_REASONS, ServerEvent } from '@xiangqi/shared';
+import { randomUUID } from 'node:crypto';
+import type { Server } from 'socket.io';
+import { describe, expect, it, vi } from 'vitest';
+import { GameGateway } from '../../gateway/game.gateway';
+import type { GuestSessionService } from '../auth/guest-session.service';
+import type { RoomService } from '../room/room.service';
+import { ClockService } from '../clock/clock.service';
+import type { ClockScheduler } from '../clock/clock.scheduler';
+import { MatchRepository, type MatchEnd } from './match.repository';
+import { MatchService } from './match.service';
+
+const start = new Date('2026-12-03T03:00:00Z');
+function fixture() {
+  const match = {
+    matchId: randomUUID(),
+    status: 'IN_PROGRESS',
+    version: 4,
+    turn: 'RED',
+    clocks: { redMs: 600000, blackMs: 590000, turnStartedAt: start.toISOString() },
+    winner: null,
+    endReason: null,
+    endedAt: null,
+    snapshot: createInitialPosition(),
+  } as unknown as Match;
+  const update = vi.fn(async ({ data }) => {
+    Object.assign(match, {
+      ...data,
+      version:
+        typeof data.version === 'number' ? data.version : match.version + data.version.increment,
+    });
+    return { ...match };
+  });
+  const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([{ match_id: match.matchId }]),
+    match: { findUniqueOrThrow: vi.fn(async () => ({ ...match })), update },
+  };
+  const transaction = vi.fn(async (work) => work(tx));
+  const clock = new ClockService();
+  vi.spyOn(clock, 'now').mockReturnValue(new Date(start.getTime() + 2500));
+  const repository = new MatchRepository(
+    { $transaction: transaction } as unknown as PrismaClient,
+    clock,
+  );
+  const service = new MatchService(repository, clock);
+  const published = vi.fn();
+  service.endEvents.on('ended', published);
+  return { match, update, transaction, clock, repository, service, published };
+}
+
+describe('Finalize match', () => {
+  it.each(END_REASONS)(
+    'persists %s, freezes clocks and publishes only the first committed end',
+    async (endReason) => {
+      const f = fixture();
+      const winner = endReason === 'DRAW_AGREEMENT' ? null : 'BLACK';
+      const first = await f.service.finalizeMatch(f.match.matchId, { winner, endReason });
+      expect(first).toMatchObject({
+        finalized: true,
+        match: {
+          status: 'FINISHED',
+          winner,
+          endReason,
+          version: 5,
+          endedAt: new Date(start.getTime() + 2500),
+          clocks: { redMs: 597500, blackMs: 590000 },
+        },
+      });
+      expect(f.published).toHaveBeenCalledWith({
+        matchId: f.match.matchId,
+        version: 5,
+        winner,
+        endReason,
+        clocks: { redMs: 597500, blackMs: 590000 },
+        endedAt: new Date(start.getTime() + 2500).toISOString(),
+      });
+      vi.mocked(f.clock.now).mockReturnValue(new Date(start.getTime() + 900000));
+      expect(f.clock.remaining(f.match, f.clock.now())).toEqual({ redMs: 597500, blackMs: 590000 });
+      expect(
+        await f.service.finalizeMatch(f.match.matchId, { winner: 'RED', endReason: 'RESIGN' }),
+      ).toEqual({ finalized: false, match: first.match });
+      await f.service.checkTimeout(f.match.matchId);
+      expect(f.update).toHaveBeenCalledTimes(1);
+      expect(f.published).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(
+    (['RED', 'BLACK'] as const).flatMap((turn) =>
+      [999, 1000, 2000].flatMap((elapsed) =>
+        (['DRAW_AGREEMENT', 'RESIGN', 'DISCONNECT_FORFEIT'] as const).map((endReason) => ({
+          turn,
+          elapsed,
+          endReason,
+        })),
+      ),
+    ),
+  )(
+    'checks the locked clock before $endReason: $turn at $elapsed ms',
+    async ({ turn, elapsed, endReason }) => {
+      const f = fixture();
+      f.match.turn = turn;
+      f.match.clocks = { redMs: 1000, blackMs: 1000, turnStartedAt: start.toISOString() };
+      vi.mocked(f.clock.now).mockReturnValue(new Date(start.getTime() + elapsed));
+      const requested = { winner: endReason === 'DRAW_AGREEMENT' ? null : turn, endReason };
+      const expected =
+        elapsed >= 1000
+          ? { winner: turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' }
+          : requested;
+      const clocks = {
+        redMs: 1000,
+        blackMs: 1000,
+        [turn === 'RED' ? 'redMs' : 'blackMs']: Math.max(0, 1000 - elapsed),
+      };
+      const first = await f.service.finalizeMatch(f.match.matchId, requested);
+      expect(first).toMatchObject({
+        finalized: true,
+        match: {
+          ...expected,
+          status: 'FINISHED',
+          version: 5,
+          clocks,
+          endedAt: new Date(start.getTime() + elapsed),
+        },
+      });
+      expect(f.published).toHaveBeenCalledWith(
+        expect.objectContaining({ ...expected, clocks, version: 5 }),
+      );
+      vi.mocked(f.clock.now).mockReturnValue(new Date(start.getTime() + 900000));
+      expect(await f.service.finalizeMatch(f.match.matchId, requested)).toEqual({
+        finalized: false,
+        match: first.match,
+      });
+      await f.service.checkTimeout(f.match.matchId);
+      expect(f.clock.remaining(f.match, f.clock.now())).toEqual(clocks);
+      expect(f.update).toHaveBeenCalledTimes(1);
+      expect(f.published).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { winner: 'RED', endReason: 'DRAW_AGREEMENT' },
+    ...END_REASONS.filter((reason) => reason !== 'DRAW_AGREEMENT').map((endReason) => ({
+      winner: null,
+      endReason,
+    })),
+    { winner: 'BLUE', endReason: 'RESIGN' },
+    { winner: 'RED', endReason: 'UNKNOWN' },
+  ])('refuses inconsistent result %j without publication', async (end) => {
+    const f = fixture();
+    await expect(f.service.finalizeMatch(f.match.matchId, end as MatchEnd)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+    expect(f.update).not.toHaveBeenCalled();
+    expect(f.published).not.toHaveBeenCalled();
+  });
+
+  it('does not publish if the transaction fails to commit', async () => {
+    const f = fixture();
+    f.transaction.mockImplementationOnce(async (work) => {
+      await work({
+        $queryRaw: async () => [{ match_id: f.match.matchId }],
+        match: { findUniqueOrThrow: async () => f.match, update: f.update },
+      });
+      throw new Error('Commit failed');
+    });
+    await expect(
+      f.service.finalizeMatch(f.match.matchId, { winner: 'BLACK', endReason: 'RESIGN' }),
+    ).rejects.toThrow('Commit failed');
+    expect(f.published).not.toHaveBeenCalled();
+  });
+
+  it('forwards an explicit end to the match room once and removes the listener on shutdown', async () => {
+    const f = fixture();
+    const gateway = new GameGateway({} as GuestSessionService, {} as RoomService, f.service, {
+      start: vi.fn(),
+      onModuleDestroy: vi.fn(),
+    } as unknown as ClockScheduler);
+    const emit = vi.fn();
+    const to = vi.fn().mockReturnValue({ emit });
+    gateway.server = { to, use: vi.fn() } as unknown as Server;
+    gateway.afterInit(gateway.server);
+    try {
+      const end = { winner: 'BLACK', endReason: 'DISCONNECT_FORFEIT' } as const;
+      await Promise.all([
+        gateway.finalizeMatch(f.match.matchId, end),
+        gateway.finalizeMatch(f.match.matchId, end),
+      ]);
+      expect(to).toHaveBeenCalledWith(`match:${f.match.matchId}`);
+      expect(emit).toHaveBeenCalledTimes(1);
+      expect(to).toHaveBeenCalledTimes(1);
+      expect(emit).toHaveBeenCalledWith(ServerEvent.GameEnded, f.published.mock.calls[0][0]);
+    } finally {
+      await gateway.onModuleDestroy();
+    }
+    expect(f.service.endEvents.listenerCount('ended')).toBe(1);
+  });
+});
