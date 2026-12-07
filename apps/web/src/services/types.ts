@@ -5,7 +5,7 @@ import type {
   CreateRoomRequest,
   GameEndedPayload,
   GuestSessionView,
-  MatchSnapshot,
+  JoinMatchResult,
   MatchStartedPayload,
   MoveAcceptedPayload,
   ResignRequest,
@@ -44,7 +44,8 @@ export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
 export type ResignInput = Omit<ResignRequest, 'requestId'>;
 
 export interface MatchService {
-  joinMatch(matchId: string): Promise<MatchSnapshot>;
+  /** afterPly: last committed ply held locally; history then holds only the later moves. */
+  joinMatch(matchId: string, afterPly?: number): Promise<JoinMatchResult>;
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
   /** UC-09: PVP only; resolves with the open offer. */
   offerDraw(matchId: string, version: number): Promise<DrawOfferPayload>;

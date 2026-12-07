@@ -17,6 +17,7 @@ import {
   type DrawOfferPayload,
   type ClockState,
   type GameEndedPayload,
+  type JoinMatchResult,
   type LastMove,
   type MatchResult,
   type MatchSnapshot,
@@ -306,17 +307,26 @@ export function createMockMatchService(opts: {
   }
 
   return {
-    async joinMatch(matchId) {
+    async joinMatch(matchId, afterPly = 0) {
       await delay(opts.latencyMs);
       const guest = requireGuest();
-      const { snapshot, ended } = await withMatches(opts.storage, (matches) => {
+      const { result, ended } = await withMatches(opts.storage, (matches) => {
         const { match } = seatOf(matches, matchId, guest.guestId);
         const at = now();
         const flagged = finishIfFlagged(match, at);
-        return { snapshot: snapshotOf(match, at), ended: flagged ? gameEndedOf(match) : null };
+        const snapshot = snapshotOf(match, at);
+        if (!Number.isSafeInteger(afterPly) || afterPly < 0 || afterPly > snapshot.ply) {
+          fail(ErrorCode.VALIDATION_FAILED, 'Invalid afterPly', { field: 'afterPly' });
+        }
+        const history = Object.values(match.moves)
+          .filter((move) => move.ply > afterPly)
+          .sort((a, b) => a.ply - b.ply)
+          .map((move) => structuredClone(move));
+        const result: JoinMatchResult = { ...snapshot, history };
+        return { result, ended: flagged ? gameEndedOf(match) : null };
       });
       if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
-      return snapshot;
+      return result;
     },
 
     async submitMove(input) {

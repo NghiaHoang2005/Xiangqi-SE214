@@ -10,6 +10,7 @@ import {
   type DrawOfferPayload,
   type GameEndedPayload,
   type GameMode,
+  type JoinMatchResult,
   type MatchSnapshot,
   type MoveAcceptedPayload,
   type Side,
@@ -28,10 +29,9 @@ import { useLiveClocks } from '../match/liveClock';
 import {
   applyGameEnded,
   applyMoveAccepted,
+  applySnapshot,
   missingPieces,
-  shouldReplaceWith,
   sideOf,
-  stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
 import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
@@ -181,8 +181,8 @@ export function MatchPage() {
 
   const [match, setMatch] = useState<MatchState | null>(null);
   const matchRef = useRef<MatchState | null>(null);
-  // Events that beat the JoinMatch Ack; applied on top of the snapshot.
-  const earlyMoveRef = useRef<MoveAcceptedPayload | null>(null);
+  // Events that beat the first JoinMatch Ack; applied on top of the snapshot.
+  const earlyMovesRef = useRef<MoveAcceptedPayload[]>([]);
   const earlyEndRef = useRef<GameEndedPayload | null>(null);
   const [failure, setFailure] = useState<MatchFailure | null>(null);
   const [syncRound, setSyncRound] = useState(0);
@@ -209,7 +209,7 @@ export function MatchPage() {
     (move: MoveAcceptedPayload) => {
       const current = matchRef.current;
       if (!current || current.matchId !== move.matchId) {
-        if (move.version > (earlyMoveRef.current?.version ?? -1)) earlyMoveRef.current = move;
+        earlyMovesRef.current.push(move);
         return;
       }
       const update = applyMoveAccepted(current, move);
@@ -258,21 +258,22 @@ export function MatchPage() {
   );
 
   const acceptSnapshot = useCallback(
-    (snapshot: MatchSnapshot) => {
-      if (!shouldReplaceWith(matchRef.current, snapshot)) return;
-      const next = stateFromSnapshot(snapshot);
-      if (!next) {
+    (snapshot: MatchSnapshot | JoinMatchResult) => {
+      const update = applySnapshot(matchRef.current, snapshot);
+      if (update.kind === 'unreadable') {
         setFailure(UNREADABLE_STATE);
         return;
       }
+      commit(update.state);
+      if (update.kind === 'kept') return;
       setFailure(null);
-      commit(next);
       setDrawOffer(snapshot.drawOffer?.status === 'OPEN' ? snapshot.drawOffer : null);
-      const earlyMove = earlyMoveRef.current;
+      // applyMoveAccepted drops those at or below the snapshot version.
+      const earlyMoves = earlyMovesRef.current.sort((a, b) => a.version - b.version);
       const earlyEnd = earlyEndRef.current;
-      earlyMoveRef.current = null;
+      earlyMovesRef.current = [];
       earlyEndRef.current = null;
-      if (earlyMove) acceptMove(earlyMove);
+      earlyMoves.forEach(acceptMove);
       if (earlyEnd) acceptGameEnded(earlyEnd);
     },
     [commit, acceptMove, acceptGameEnded],
@@ -337,13 +338,18 @@ export function MatchPage() {
   useEffect(() => {
     if (!sessionReady || !connected) return;
     let active = true;
-    withSession(() => getServices().match.joinMatch(matchId))
-      .then((snapshot) => {
-        if (active) acceptSnapshot(snapshot);
+    const current = matchRef.current;
+    // Catch-up history starts after the moves held locally (US-29); a first load asks for all.
+    const afterPly = current?.matchId === matchId ? current.history.length : undefined;
+    withSession(() => getServices().match.joinMatch(matchId, afterPly))
+      .then((result) => {
+        if (active) acceptSnapshot(result);
       })
       .catch((err: unknown) => {
-        // A failed resync keeps the board already on screen.
-        if (active && matchRef.current?.matchId !== matchId) setFailure(matchFailure(err));
+        if (!active) return;
+        const next = matchFailure(err);
+        // A failed resync keeps the board on screen, unless the seat itself is lost.
+        if (!next.retryable || matchRef.current?.matchId !== matchId) setFailure(next);
       });
     return () => {
       active = false;
@@ -358,8 +364,15 @@ export function MatchPage() {
   const position = pendingMove?.position ?? match?.position;
   const board = position?.board;
   const turn = position?.turn ?? 'RED';
+  const seatLost = failure !== null && !failure.retryable;
+  // Offline moves would only fail; the board waits for the post-reconnect snapshot instead.
   const canMove =
-    match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
+    match !== null &&
+    match.status === 'IN_PROGRESS' &&
+    connected &&
+    !seatLost &&
+    !submitting &&
+    mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
   // The server turn, not the pending move: the mover clock runs until MoveAccepted arrives.
   const clocks = useLiveClocks(
@@ -486,7 +499,7 @@ export function MatchPage() {
 
   const flipBoard = () => setFlipped((f) => !f);
 
-  if (!match) {
+  if (!match || seatLost) {
     return (
       <section className="page room-join" aria-busy={failure ? undefined : 'true'}>
         <h1>Bàn đấu</h1>

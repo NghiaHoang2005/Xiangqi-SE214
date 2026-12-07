@@ -80,7 +80,8 @@ const room: RoomService = {
 };
 
 const match: MatchService = {
-  joinMatch: (matchId) => request(ClientEvent.JoinMatch, { matchId }),
+  joinMatch: (matchId, afterPly) =>
+    request(ClientEvent.JoinMatch, afterPly === undefined ? { matchId } : { matchId, afterPly }),
   submitMove: (input) => request(ClientEvent.SubmitMove, input),
   offerDraw: (matchId, version) => request(ClientEvent.DrawOffer, { matchId, version }),
   answerDraw: (matchId, offerId, action) =>

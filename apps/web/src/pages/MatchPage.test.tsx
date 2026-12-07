@@ -473,6 +473,79 @@ describe('MatchPage', () => {
     await waitFor(() => expect(joinMatch).toHaveBeenCalledTimes(2));
   });
 
+  it('catches up on moves missed while offline, asking only for plies after its own (US-29)', async () => {
+    const { red, black, matchId } = await startMatch();
+    const joinMatch = vi.spyOn(black.match, 'joinMatch');
+    await openAs(black, matchId);
+    expect(joinMatch).toHaveBeenLastCalledWith(matchId, undefined);
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: { file: 1, rank: 2 },
+      to: { file: 4, rank: 2 },
+    });
+    expect(screen.getByText('0 nước đi')).toBeTruthy();
+
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    expect(await screen.findByText('1 nước đi')).toBeTruthy();
+    expect(joinMatch).toHaveBeenLastCalledWith(matchId, 0);
+    expect(piece(/Pháo Đỏ tại cột 5, hàng 3/)).toBeTruthy();
+
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 1,
+        from: { file: 1, rank: 7 },
+        to: { file: 4, rank: 7 },
+      }),
+    );
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    await waitFor(() => expect(joinMatch).toHaveBeenLastCalledWith(matchId, 2));
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+  });
+
+  it('does not let the guest move while the socket is reconnecting', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const legalCount = () =>
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count');
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    expect(legalCount()).toBe('0');
+
+    act(() => useConnectionStore.getState().setStatus('connected'));
+    await waitFor(() => {
+      fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+      expect(legalCount()).not.toBe('0');
+    });
+  });
+
+  it('replaces the board with the reason when the reconnect window has expired', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    vi.spyOn(red.match, 'joinMatch').mockRejectedValue(
+      new ApiRequestError({ code: 'RECONNECT_DENIED', message: 'Reconnect window expired' }),
+    );
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+    );
+    expect(screen.queryByRole('region', { name: /Bàn cờ tướng/ })).toBeNull();
+  });
+
   it('explains a match the guest has no seat in', async () => {
     const { matchId } = await startMatch();
     await actAs(await newGuest());
