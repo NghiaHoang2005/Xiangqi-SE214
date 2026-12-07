@@ -51,10 +51,12 @@ import { useSessionStore } from '../stores/session';
 
 type MatchFailure = ErrorView;
 
-const UNREADABLE_STATE: MatchFailure = {
+const unreadableState = (): MatchFailure => ({
   message: 'Không đọc được trạng thái ván đấu. Vui lòng thử lại.',
   action: 'retry',
-};
+});
+
+const RESYNC_RETRY_MS = 3_000;
 
 function matchFailure(err: unknown): MatchFailure {
   return errorView(
@@ -134,6 +136,7 @@ function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
 const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
+
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
 
 const MODE_LABEL: Record<GameMode, string> = {
@@ -261,12 +264,12 @@ export function MatchPage() {
     (snapshot: MatchSnapshot | JoinMatchResult) => {
       const update = applySnapshot(matchRef.current, snapshot);
       if (update.kind === 'unreadable') {
-        setFailure(UNREADABLE_STATE);
+        setFailure(unreadableState());
         return;
       }
       commit(update.state);
-      if (update.kind === 'kept') return;
       setFailure(null);
+      if (update.kind === 'kept') return;
       setDrawOffer(snapshot.drawOffer?.status === 'OPEN' ? snapshot.drawOffer : null);
       // applyMoveAccepted drops those at or below the snapshot version.
       const earlyMoves = earlyMovesRef.current.sort((a, b) => a.version - b.version);
@@ -347,14 +350,20 @@ export function MatchPage() {
       })
       .catch((err: unknown) => {
         if (!active) return;
-        const next = matchFailure(err);
-        // A failed resync keeps the board on screen, unless the seat itself is lost.
-        if (!next.retryable || matchRef.current?.matchId !== matchId) setFailure(next);
+        setFailure(matchFailure(err));
       });
     return () => {
       active = false;
     };
   }, [matchId, sessionReady, connected, syncRound, acceptSnapshot]);
+
+  const hasMatch = match !== null;
+  // Until JoinMatch succeeds the socket is not back in the match room, so no live move arrives.
+  useEffect(() => {
+    if (!hasMatch || !connected || failure?.action !== 'retry') return;
+    const timer = setTimeout(resync, RESYNC_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [hasMatch, connected, failure, resync]);
 
   const mySide = match ? sideOf(match, guestId) : null;
   const viewSide = mySide ?? 'RED';
@@ -364,13 +373,13 @@ export function MatchPage() {
   const position = pendingMove?.position ?? match?.position;
   const board = position?.board;
   const turn = position?.turn ?? 'RED';
-  const seatLost = failure !== null && !failure.retryable;
-  // Offline moves would only fail; the board waits for the post-reconnect snapshot instead.
+  const seatLost = failure !== null && failure.action !== 'retry';
+  // Moves sent offline or on an unsynced board would only fail; wait for the next snapshot.
   const canMove =
     match !== null &&
     match.status === 'IN_PROGRESS' &&
     connected &&
-    !seatLost &&
+    failure === null &&
     !submitting &&
     mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
@@ -588,6 +597,12 @@ export function MatchPage() {
         opponentDeadline={opponentDeadline}
         onReconnect={retryConnection}
       />
+
+      {failure && (
+        <p className="match-sync-alert" role="alert">
+          Chưa đồng bộ được ván đấu với máy chủ. Đang thử lại…
+        </p>
+      )}
 
       <div className="match-layout">
         <div

@@ -402,6 +402,51 @@ describe('MatchPage', () => {
     act(() => answerJoin());
 
     expect(await screen.findByText('Ván đấu đã kết thúc')).toBeTruthy();
+    const dialog = screen.getByRole('dialog', { name: 'Bạn đã thua' });
+    expect(within(dialog).getByText('Bạn đã hết giờ.')).toBeTruthy();
+  });
+
+  it('shows the result of a match forfeited while offline and keeps the board read-only (US-29)', async () => {
+    const { red, matchId } = await startMatch();
+    const snapshot = await red.match.joinMatch(matchId);
+    vi.spyOn(red.match, 'joinMatch').mockResolvedValue({
+      ...snapshot,
+      version: snapshot.version + 1,
+      status: 'FINISHED',
+      result: { winner: 'BLACK', endReason: 'DISCONNECT_FORFEIT' },
+    });
+    const { container } = await openAs(red, matchId);
+
+    const dialog = screen.getByRole('dialog', { name: 'Bạn đã thua' });
+    expect(
+      within(dialog).getByText('Bạn mất kết nối quá thời hạn cho phép nên bị xử thua.'),
+    ).toBeTruthy();
+    expect(container.querySelector('.match-board-card')?.getAttribute('data-locked')).toBe('true');
+  });
+
+  it('blocks moves and retries until JoinMatch succeeds after a reconnect', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const legalCount = () =>
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count');
+    const joinMatch = vi
+      .spyOn(red.match, 'joinMatch')
+      .mockRejectedValueOnce(new ApiRequestError({ code: 'TIMEOUT', message: 'No Ack' }));
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Chưa đồng bộ được ván đấu với máy chủ. Đang thử lại…',
+    );
+    expect(screen.getByRole('region', { name: /Bàn cờ tướng/ })).toBeTruthy();
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    expect(legalCount()).toBe('0');
+
+    await waitFor(() => expect(joinMatch).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    expect(legalCount()).not.toBe('0');
   });
 
   it('shows the result screen and locks the board when the match ends (US-25, FR-19)', async () => {
