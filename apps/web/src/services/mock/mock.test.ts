@@ -425,4 +425,37 @@ describe('mock match', () => {
       'NOT_FOUND',
     );
   });
+
+  it('ends the match on Resign once and repeats the same result (UC-10, E2, E3)', async () => {
+    const { world, red, black, matchId } = await startedMatch();
+    const ended: GameEndedPayload[] = [];
+    black.match.onGameEnded(matchId, (e) => ended.push(e));
+    world.advance(5_000);
+
+    const result = await red.match.resign({ matchId, version: 0 });
+    expect(result).toMatchObject({
+      matchId,
+      version: 1,
+      winner: 'BLACK',
+      endReason: 'RESIGN',
+      clocks: { redMs: 595_000, blackMs: 600_000 },
+    });
+    expect(ended).toEqual([result]);
+
+    // E3: a repeated Resign gets the same result and no second event.
+    expect(await red.match.resign({ matchId, version: 0 })).toEqual(result);
+    expect(ended).toHaveLength(1);
+    // E2: the winner cannot resign a finished match.
+    expect(await errorCode(black.match.resign({ matchId, version: 1 }))).toBe('GAME_FINISHED');
+  });
+
+  it('lets a fallen flag win over a late Resign (BR-18)', async () => {
+    const { world, red, matchId } = await startedMatch();
+    world.advance(600_000);
+    expect(await errorCode(red.match.resign({ matchId, version: 0 }))).toBe('GAME_FINISHED');
+    expect((await red.match.joinMatch(matchId)).result).toEqual({
+      winner: 'BLACK',
+      endReason: 'TIMEOUT',
+    });
+  });
 });

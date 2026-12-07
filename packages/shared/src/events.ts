@@ -59,6 +59,10 @@ export interface ClientEventContracts {
     request: import('./match').DrawResponseRequest;
     ack: import('./match').DrawOfferPayload;
   };
+  Resign: {
+    request: import('./match').ResignRequest;
+    ack: import('./match').GameEndedPayload;
+  };
 }
 
 /** Payload per server → client event, for the events whose contract is agreed. */

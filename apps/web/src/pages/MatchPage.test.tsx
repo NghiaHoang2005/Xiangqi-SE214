@@ -436,15 +436,6 @@ describe('MatchPage', () => {
     expect(screen.getByRole('img', { name: 'Đang kết nối lại' })).toBeTruthy();
   });
 
-  it('keeps resign disabled until that story exists', async () => {
-    const { red, matchId } = await startMatch();
-    await openAs(red, matchId);
-
-    for (const button of screen.getAllByRole('button', { name: 'Đầu hàng' })) {
-      expect((button as HTMLButtonElement).disabled).toBe(true);
-    }
-  });
-
   it('sends a draw offer and waits for the answer (US-27)', async () => {
     const { red, matchId } = await startMatch();
     const offerDraw = vi.spyOn(red.match, 'offerDraw');
@@ -492,6 +483,39 @@ describe('MatchPage', () => {
     expect(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!.hasAttribute('disabled')).toBe(
       false,
     );
+  });
+
+  it('asks before resigning and sends nothing on Hủy (US-26, 9.2)', async () => {
+    const { red, matchId } = await startMatch();
+    const resign = vi.spyOn(red.match, 'resign');
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    // Focus starts on Hủy so a stray Enter or Space does not resign.
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Hủy' }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resign).not.toHaveBeenCalled();
+  });
+
+  it('resigns after Đồng ý: the match ends and the board locks', async () => {
+    const { red, black, matchId } = await startMatch();
+    const ended: string[] = [];
+    black.match.onGameEnded(matchId, (e) => ended.push(`${e.winner} ${e.endReason}`));
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Đầu hàng' })[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đầu hàng' }));
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(ended).toEqual(['BLACK RESIGN']);
+    for (const button of screen.getAllByRole('button', { name: /Đầu hàng|Xin thua/ })) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
   });
 
   it('scales the board SVG instead of overflowing on narrow screens (NFR-04)', async () => {

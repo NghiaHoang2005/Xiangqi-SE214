@@ -108,6 +108,17 @@ function drawFailureToast(err: unknown): Omit<ToastItem, 'id'> {
   return { title: 'Cầu hòa chưa thực hiện được', message, variant: 'error' };
 }
 
+function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
+  const code = err instanceof ApiRequestError ? err.error.code : null;
+  return code === ErrorCode.GAME_FINISHED
+    ? { title: 'Không thể đầu hàng', message: 'Ván đấu đã kết thúc trước đó.', variant: 'error' }
+    : {
+        title: 'Chưa gửi được yêu cầu đầu hàng',
+        message: 'Vui lòng kiểm tra kết nối rồi thử lại.',
+        variant: 'error',
+      };
+}
+
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
 
@@ -167,6 +178,8 @@ export function MatchPage() {
   // The open draw offer of this match (UC-09); null when none is open.
   const [drawOffer, setDrawOffer] = useState<DrawOfferPayload | null>(null);
   const [drawBusy, setDrawBusy] = useState(false);
+  const [confirmResign, setConfirmResign] = useState(false);
+  const [resigning, setResigning] = useState(false);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -363,6 +376,23 @@ export function MatchPage() {
     }
   }
 
+  // UC-10: Resign is sent only from the dialog's confirm button, never from the first click.
+  async function resign() {
+    if (!match) return;
+    setResigning(true);
+    try {
+      acceptGameEnded(
+        await withSession(() => getServices().match.resign({ matchId, version: match.version })),
+      );
+    } catch (err: unknown) {
+      toast?.show(resignFailureToast(err));
+      resync();
+    } finally {
+      setResigning(false);
+      setConfirmResign(false);
+    }
+  }
+
   const handleSquareClick = (sq: Square) => {
     if (!match || !mySide || !canMove) return;
     const move = effectiveSelectedSquare
@@ -448,6 +478,7 @@ export function MatchPage() {
       ? drawOffer
       : null;
   const drawLabel = myOfferOpen ? 'Đã mời hòa' : 'Cầu hòa';
+  const canResign = match.status === 'IN_PROGRESS' && mySide !== null;
 
   return (
     <div className="match-page">
@@ -511,7 +542,6 @@ export function MatchPage() {
             {match.ply === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
 
-          {/* Resign is a later story; disabled until then. */}
           <div className="match-actions-row">
             <Button
               variant="secondary"
@@ -522,7 +552,13 @@ export function MatchPage() {
             >
               {drawLabel}
             </Button>
-            <Button variant="danger" size="md" className="match-action-btn" disabled>
+            <Button
+              variant="danger"
+              size="md"
+              className="match-action-btn"
+              disabled={!canResign}
+              onClick={() => setConfirmResign(true)}
+            >
               Đầu hàng
             </Button>
           </div>
@@ -542,8 +578,13 @@ export function MatchPage() {
         >
           {drawLabel}
         </button>
-        <button type="button" className="match-mob-btn is-danger" disabled>
-          Đầu hàng
+        <button
+          type="button"
+          className="match-mob-btn is-danger"
+          disabled={!canResign}
+          onClick={() => setConfirmResign(true)}
+        >
+          Xin thua
         </button>
         <button type="button" className="match-mob-btn" onClick={flipBoard}>
           Đảo góc nhìn
@@ -555,6 +596,7 @@ export function MatchPage() {
         onClose={() => {
           if (incomingOffer && !drawBusy) void answerDraw(incomingOffer.offerId, 'DECLINE');
         }}
+        icon="½"
         title="Đối thủ đề nghị hòa"
         description="Nếu bạn đồng ý, ván đấu kết thúc với kết quả hòa. Từ chối thì ván đấu tiếp tục."
         footer={
@@ -563,6 +605,8 @@ export function MatchPage() {
               <Button
                 type="button"
                 variant="secondary"
+                className="dialog-cancel-btn"
+                data-autofocus
                 disabled={drawBusy}
                 onClick={() => void answerDraw(incomingOffer.offerId, 'DECLINE')}
               >
@@ -579,6 +623,39 @@ export function MatchPage() {
               </Button>
             </>
           )
+        }
+      />
+
+      <Dialog
+        open={confirmResign}
+        onClose={() => {
+          if (!resigning) setConfirmResign(false);
+        }}
+        icon="⚠"
+        title="Xác nhận đầu hàng"
+        description="Bạn có chắc chắn muốn đầu hàng? Ván đấu sẽ kết thúc ngay và bạn bị tính là thua. Không thể hoàn tác quyết định này."
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              className="dialog-cancel-btn"
+              data-autofocus
+              disabled={resigning}
+              onClick={() => setConfirmResign(false)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              loading={resigning}
+              disabled={resigning}
+              onClick={() => void resign()}
+            >
+              Đầu hàng
+            </Button>
+          </>
         }
       />
     </div>

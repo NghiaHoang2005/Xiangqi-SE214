@@ -87,6 +87,7 @@ const match: MatchService = {
     request(ClientEvent.DrawResponse, { matchId, offerId, action }),
   onDrawOffer: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.DrawOffer, matchId, listener),
+  resign: (input) => request(ClientEvent.Resign, input),
   onMoveAccepted: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.MoveAccepted, matchId, listener),
   onGameEnded: (matchId, listener) =>
