@@ -244,10 +244,8 @@ export class GameGateway
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
         const guest = await this.authenticateGuest(client);
         return this.inMatchOrder(payload?.matchId, async () => {
-          const { snapshot, roomId, connectionChange } = await this.matches.resumeMatch(
-            guest.guestId,
-            payload,
-          );
+          const { snapshot, roomId, connectionChange, opponentConnection } =
+            await this.matches.resumeMatch(guest.guestId, payload);
           await client.join(`match:${snapshot.matchId}`);
           if (roomId) {
             this.trackRoom(client, roomId);
@@ -257,6 +255,9 @@ export class GameGateway
             const players = Object.values(snapshot.players).map((player) => player.guestId);
             this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
           }
+          // Live ConnectionState events missed while offline are not replayed, so the
+          // rejoining socket gets the opponent's current state; it arrives before the Ack.
+          if (opponentConnection) client.emit(ServerEvent.ConnectionState, opponentConnection);
           return snapshot;
         });
       });

@@ -28,6 +28,7 @@ function fixture() {
     players: { RED: { guestId: 'red' }, BLACK: { guestId: 'black' } },
   });
   const connectionChange = vi.fn().mockReturnValue(undefined);
+  const opponentConnection = vi.fn().mockReturnValue(undefined);
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'red' });
   const matchIdForRoom = vi.fn().mockResolvedValue('match');
   const gateway = new GameGateway(
@@ -41,6 +42,7 @@ function fixture() {
         snapshot: await getSnapshot(...args),
         roomId: 'room',
         connectionChange: connectionChange(),
+        opponentConnection: opponentConnection(),
       }),
     } as unknown as MatchService,
     new ClockScheduler(),
@@ -77,6 +79,7 @@ function fixture() {
     disconnect,
     getSnapshot,
     connectionChange,
+    opponentConnection,
     socket,
     requireGuest,
     matchIdForRoom,
@@ -204,6 +207,25 @@ describe('gateway seat presence', () => {
     expect(red.client.emit).not.toHaveBeenCalled();
     expect(redTab.client.emit).not.toHaveBeenCalled();
     expect(outsider.client.emit).not.toHaveBeenCalled();
+  });
+
+  it('sends the opponent reconnect state to the rejoining socket only', async () => {
+    const f = fixture();
+    const state = {
+      matchId: 'match',
+      side: 'BLACK',
+      connectionState: 'RECONNECTING',
+      disconnectedAt: 'then',
+      policyDeadline: 'later',
+    };
+    f.opponentConnection.mockReturnValue(state);
+    const red = f.socket('red', 'red');
+    const redTab = f.socket('red-tab', 'red', new Set(['match:match']));
+    expect(await f.gateway.joinMatch(red.client, { matchId: 'match' })).toMatchObject({
+      ok: true,
+    });
+    expect(red.client.emit).toHaveBeenCalledWith(ServerEvent.ConnectionState, state);
+    expect(redTab.client.emit).not.toHaveBeenCalled();
   });
 
   it('does not queue a waiting-room disconnect behind unrelated match work', async () => {
