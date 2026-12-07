@@ -20,6 +20,7 @@ import {
   XiangqiBoard,
 } from '../components/board';
 import { otherSide, tryLocalMove, type LocalMove } from '../match/clientRules';
+import { useLiveClocks } from '../match/liveClock';
 import {
   applyGameEnded,
   applyMoveAccepted,
@@ -97,6 +98,8 @@ function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
     variant: 'error',
   };
 }
+
+const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
@@ -249,6 +252,11 @@ export function MatchPage() {
   const canMove =
     match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
+  // The server turn, not the pending move: the mover clock runs until MoveAccepted arrives.
+  const clocks = useLiveClocks(
+    match?.clocks ?? NO_CLOCKS,
+    match?.status === 'IN_PROGRESS' ? match.position.turn : null,
+  );
 
   const legalMoves = useMemo(
     () =>
@@ -344,6 +352,8 @@ export function MatchPage() {
   const shownBoard = pendingMove?.position.board ?? match.position.board;
   const shownLastMove = pendingMove ?? match.lastMove;
 
+  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
     const captured: CapturedPiece[] = missingPieces(shownBoard, otherSide(side)).map((piece) => ({
@@ -356,13 +366,12 @@ export function MatchPage() {
         side={side}
         isSelf={isSelf}
         isCurrentTurn={match.status === 'IN_PROGRESS' && turn === side}
-        clockText={formatClock(match.clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        inCheck={inCheck && match.position.turn === side}
         capturedPieces={captured}
       />
     );
   };
-
-  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
 
   return (
     <div className="match-page">
