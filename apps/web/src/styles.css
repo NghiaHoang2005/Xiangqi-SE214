@@ -1236,23 +1236,39 @@ a:focus-visible {
   border-color: rgba(118, 0, 9, 0.35);
 }
 
+/* Figma 55:5864 (waiting) and 55:6049 (running) */
 .player-clock {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: var(--radius-md);
-  background: #e4e4de;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: rgba(232, 232, 230, 0.85);
   color: var(--fg);
+  font-family: var(--font-serif);
   font-weight: 700;
-  font-size: 15px;
+  font-size: 20px;
+  line-height: 20px;
+  letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
 .player-clock.is-running {
-  background: #e6f4ea;
+  background: rgba(0, 65, 24, 0.1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   color: var(--ok);
+}
+
+.player-clock-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.player-clock-hourglass {
+  display: block;
 }
 
 .player-clock.is-low {
@@ -1261,6 +1277,7 @@ a:focus-visible {
 }
 
 .player-clock-icon {
+  display: none;
   font-size: 11px;
 }
 
@@ -1544,9 +1561,23 @@ a:focus-visible {
     color: var(--muted);
   }
   .player-clock {
+    gap: 6px;
     padding: 4px 10px;
     border-radius: var(--radius-pill);
+    font-family: var(--font-sans);
     font-size: 13px;
+    line-height: normal;
+    letter-spacing: normal;
+  }
+  .player-clock-hourglass {
+    display: none;
+  }
+  .player-clock-icon {
+    display: inline;
+  }
+  .player-clock-dot {
+    width: 7px;
+    height: 7px;
   }
   .match-mobile-actions {
     display: grid;
