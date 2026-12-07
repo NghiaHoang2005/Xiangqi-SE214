@@ -86,6 +86,8 @@ const match: MatchService = {
     onScopedEvent('matchId', ServerEvent.MoveAccepted, matchId, listener),
   onGameEnded: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.GameEnded, matchId, listener),
+  onConnectionState: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.ConnectionState, matchId, listener),
 };
 
 export function createRealServices(): Services {

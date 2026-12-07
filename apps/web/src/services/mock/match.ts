@@ -343,5 +343,11 @@ export function createMockMatchService(opts: {
           listener(event.payload);
         }
       }),
+    onConnectionState: (matchId, listener) =>
+      opts.bus.subscribe((event) => {
+        if (event.type === 'ConnectionState' && event.payload.matchId === matchId) {
+          listener(event.payload);
+        }
+      }),
   };
 }

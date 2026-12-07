@@ -1,4 +1,5 @@
 import type {
+  ConnectionStatePayload,
   CreateRoomRequest,
   GameEndedPayload,
   GuestSessionView,
@@ -43,6 +44,7 @@ export interface MatchService {
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
   onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
   onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
+  onConnectionState(matchId: string, listener: (state: ConnectionStatePayload) => void): () => void;
 }
 
 export interface Services {
