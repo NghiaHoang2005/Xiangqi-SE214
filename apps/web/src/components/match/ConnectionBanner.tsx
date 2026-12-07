@@ -94,8 +94,11 @@ export function ConnectionBanner({
   const [closedStatus, setClosedStatus] = useState<ConnectionStatus | null>(null);
   const [closedDeadline, setClosedDeadline] = useState<string | null>(null);
 
-  const selfLost =
-    status === 'reconnecting' || status === 'connecting' || status === 'disconnected';
+  const lost = status === 'reconnecting' || status === 'disconnected';
+  // `connecting` is a loss only after one: a session renewal also reconnects from scratch.
+  const [lostBefore, setLostBefore] = useState(lost);
+  if (status !== 'connecting' && lostBefore !== lost) setLostBefore(lost);
+  const selfLost = lost || (status === 'connecting' && lostBefore);
   const showSelf = selfLost && closedStatus !== status;
   const showOpponent = opponentDeadline !== null && closedDeadline !== opponentDeadline;
   const remaining = opponentDeadline ? Date.parse(opponentDeadline) - time : 0;

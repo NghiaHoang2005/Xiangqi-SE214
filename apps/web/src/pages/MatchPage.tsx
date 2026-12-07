@@ -37,7 +37,7 @@ import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
 import { getServices } from '../services';
-import { withSession } from '../session/bootstrap';
+import { retryConnection, withSession } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
 import { useSessionStore } from '../stores/session';
 
@@ -221,8 +221,10 @@ export function MatchPage() {
         else delete next[side];
         return next;
       });
-      // The server sends CONNECTED only on a real transition, and only to the opponent.
-      if (state.connectionState === 'CONNECTED') {
+      const current = matchRef.current;
+      const ownSide = current ? sideOf(current, guestId) : null;
+      // The server sends CONNECTED only on a real transition.
+      if (state.connectionState === 'CONNECTED' && ownSide && side === otherSide(ownSide)) {
         toast?.show({
           title: 'Đối thủ đã kết nối lại',
           message: 'Ván đấu tiếp tục.',
@@ -230,7 +232,7 @@ export function MatchPage() {
         });
       }
     },
-    [toast],
+    [toast, guestId],
   );
 
   // Subscribed before JoinMatch is sent so no move between the two is lost.
@@ -252,6 +254,9 @@ export function MatchPage() {
   useEffect(() => {
     if (!sessionReady || !connected) return;
     let active = true;
+    // ConnectionState events missed while offline are not replayed, so a deadline kept
+    // from before could outlive the opponent's return.
+    setReconnectDeadlines({});
     withSession(() => getServices().match.joinMatch(matchId))
       .then((snapshot) => {
         if (active) acceptSnapshot(snapshot);
@@ -410,7 +415,7 @@ export function MatchPage() {
       <ConnectionBanner
         status={connectionStatus}
         opponentDeadline={opponentDeadline}
-        onReconnect={() => void getServices().connect()}
+        onReconnect={retryConnection}
       />
 
       <div className="match-layout">

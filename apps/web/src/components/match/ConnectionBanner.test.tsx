@@ -49,6 +49,18 @@ describe('ConnectionBanner', () => {
     expect(screen.getByText('Mất kết nối máy chủ')).toBeTruthy();
   });
 
+  it('treats connecting as a loss only right after one, not during a session renewal', () => {
+    const { rerender } = render(
+      <ConnectionBanner status="connected" opponentDeadline={null} onReconnect={noop} />,
+    );
+    rerender(<ConnectionBanner status="connecting" opponentDeadline={null} onReconnect={noop} />);
+    expect(screen.queryByText('Mất kết nối máy chủ')).toBeNull();
+
+    rerender(<ConnectionBanner status="reconnecting" opponentDeadline={null} onReconnect={noop} />);
+    rerender(<ConnectionBanner status="connecting" opponentDeadline={null} onReconnect={noop} />);
+    expect(screen.getByText('Mất kết nối máy chủ')).toBeTruthy();
+  });
+
   it('counts down to the opponent policy deadline without announcing every second', () => {
     vi.useFakeTimers();
     const start = Date.parse('2026-12-07T08:00:00.000Z');
