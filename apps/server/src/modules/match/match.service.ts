@@ -121,6 +121,7 @@ export class MatchService {
     snapshot: JoinMatchResult;
     roomId: string | null;
     connectionChange?: ConnectionStatePayload;
+    opponentConnection?: ConnectionStatePayload;
   }> {
     const denied = () => new DomainException(ErrorCode.ACCESS_DENIED);
     if (!guestId) throw denied();
@@ -191,6 +192,26 @@ export class MatchService {
             policyDeadline: null,
           };
         }
+        const opponentSeat =
+          current.status === 'IN_PROGRESS' && match.roomId
+            ? await tx.roomSeat.findUnique({
+                where: {
+                  roomId_side: { roomId: match.roomId, side: side === 'RED' ? 'BLACK' : 'RED' },
+                },
+              })
+            : null;
+        const opponentConnection: ConnectionStatePayload | undefined =
+          opponentSeat?.connectionState === 'RECONNECTING' && opponentSeat.disconnectedAt
+            ? {
+                matchId,
+                side: opponentSeat.side,
+                connectionState: 'RECONNECTING',
+                disconnectedAt: opponentSeat.disconnectedAt.toISOString(),
+                policyDeadline: new Date(
+                  opponentSeat.disconnectedAt.getTime() + RECONNECT_GRACE_MS,
+                ).toISOString(),
+              }
+            : undefined;
         // SubmitMove and finalization use this same match lock. History and snapshot
         // therefore describe one committed boundary, including a non-move version change.
         const snapshot = await this.buildSnapshot(tx, current, now, last);
@@ -202,6 +223,7 @@ export class MatchService {
           snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
           roomId: match.roomId,
           connectionChange,
+          opponentConnection,
         };
       },
       true,

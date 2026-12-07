@@ -30,12 +30,21 @@ function fixture() {
     connectionState: 'RECONNECTING',
     disconnectedAt: new Date('2026-12-03T00:00:00Z'),
   };
+  const opponentSeat = {
+    roomId: 'room',
+    side: 'BLACK',
+    guestId: match.blackGuestId,
+    connectionState: 'CONNECTED',
+    disconnectedAt: null as Date | null,
+  };
   const moves: Record<string, unknown>[] = [];
   const tx = {
     $queryRaw: vi.fn().mockResolvedValue([{ match_id: match.matchId }]),
     match: { findUniqueOrThrow: vi.fn(async () => match), update: vi.fn() },
     roomSeat: {
-      findUnique: vi.fn(async () => seat),
+      findUnique: vi.fn(async ({ where }) =>
+        where.roomId_side.side === seat.side ? seat : opponentSeat,
+      ),
       update: vi.fn(async ({ data }) => Object.assign(seat, data)),
     },
     guestSession: {
@@ -62,7 +71,7 @@ function fixture() {
   const service = new MatchService(repository, clock);
   const resume = (afterPly?: number) =>
     service.resumeMatch(match.redGuestId!, { matchId: match.matchId, afterPly });
-  return { now, match, seat, moves, tx, service, resume, position };
+  return { now, match, seat, opponentSeat, moves, tx, service, resume, position };
 }
 
 describe('resume synchronization boundary', () => {
@@ -85,6 +94,23 @@ describe('resume synchronization boundary', () => {
     expect(f.tx.match.update).not.toHaveBeenCalled();
     expect((await f.resume()).connectionChange).toBeUndefined();
     expect(f.tx.roomSeat.update).toHaveBeenCalledTimes(1);
+  });
+  it('returns the opponent state while their seat is reconnecting, so a rejoin can catch up', async () => {
+    const f = fixture();
+    expect((await f.resume()).opponentConnection).toBeUndefined();
+    Object.assign(f.opponentSeat, {
+      connectionState: 'RECONNECTING',
+      disconnectedAt: new Date('2026-12-03T00:05:00Z'),
+    });
+    expect((await f.resume()).opponentConnection).toEqual({
+      matchId: f.match.matchId,
+      side: 'BLACK',
+      connectionState: 'RECONNECTING',
+      disconnectedAt: '2026-12-03T00:05:00.000Z',
+      policyDeadline: new Date(
+        Date.parse('2026-12-03T00:05:00Z') + RECONNECT_GRACE_MS,
+      ).toISOString(),
+    });
   });
   it.each([0, 1])(
     'denies at deadline plus %i ms without clearing the timestamp',
