@@ -24,11 +24,13 @@ export function liveClocks(
  * use `serverTime` with a measured clock offset if the display drifts noticeably.
  */
 export function useLiveClocks(clocks: ClockState, running: Side | null): ClockState {
-  // A new clocks object (snapshot, MoveAccepted, GameEnded) restarts the count from now.
+  // New clocks (snapshot, MoveAccepted, GameEnded) or another running side restart the count.
   // performance.now() so a change of the system clock does not jump the display.
-  const [base, setBase] = useState({ clocks, at: performance.now() });
+  const [base, setBase] = useState({ clocks, running, at: performance.now() });
   const [now, setNow] = useState(() => performance.now());
-  if (base.clocks !== clocks) setBase({ clocks, at: performance.now() });
+  if (base.clocks !== clocks || base.running !== running) {
+    setBase({ clocks, running, at: performance.now() });
+  }
 
   useEffect(() => {
     if (!running) return;

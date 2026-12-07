@@ -365,7 +365,8 @@ export function MatchPage() {
         name={match.players[side].nickname ?? (isSelf ? 'Bạn' : SEAT_FALLBACK_NAME[side])}
         side={side}
         isSelf={isSelf}
-        isCurrentTurn={match.status === 'IN_PROGRESS' && turn === side}
+        // The server turn, like the running clock: a pending move has not passed the turn yet.
+        isCurrentTurn={match.status === 'IN_PROGRESS' && match.position.turn === side}
         clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
         inCheck={inCheck && match.position.turn === side}
         capturedPieces={captured}
