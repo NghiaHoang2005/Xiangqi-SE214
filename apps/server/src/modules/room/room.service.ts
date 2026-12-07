@@ -224,13 +224,6 @@ export class RoomService {
     return match?.matchId ?? null;
   }
 
-  async trackMatch(guestId: string, matchId: string): Promise<string | null> {
-    const match = await this.db.match.findUnique({ where: { matchId } });
-    if (!match?.roomId || (match.redGuestId !== guestId && match.blackGuestId !== guestId))
-      return null;
-    return match.roomId;
-  }
-
   async disconnect(
     roomId: string,
     guestId: string,
@@ -302,7 +295,8 @@ export class RoomService {
   ): Promise<JoinResult> {
     const { roomId } = room;
     const reconnecting = seat.connectionState !== 'CONNECTED';
-    if (room.status !== 'WAITING' && !reconnecting) {
+    // Started rooms may subscribe here, but only JoinMatch may restore a match seat.
+    if (room.status !== 'WAITING') {
       return { room: toRoomView(room, seat.guestId), changed: false };
     }
     const updated = await tx.room.update({

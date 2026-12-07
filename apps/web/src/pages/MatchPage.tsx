@@ -56,6 +56,11 @@ function matchFailure(err: unknown): MatchFailure {
       return { message: 'Không tìm thấy ván đấu.', retryable: false };
     case ErrorCode.ACCESS_DENIED:
       return { message: 'Bạn không phải người chơi của ván đấu này.', retryable: false };
+    case ErrorCode.RECONNECT_DENIED:
+      return {
+        message: 'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+        retryable: false,
+      };
     case 'NETWORK_ERROR':
     case 'TIMEOUT':
       return { message: 'Không kết nối được máy chủ. Vui lòng thử lại.', retryable: true };

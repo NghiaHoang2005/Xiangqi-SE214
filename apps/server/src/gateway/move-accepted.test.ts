@@ -14,8 +14,14 @@ function fixture() {
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'guest' });
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
-    { trackMatch: vi.fn().mockResolvedValue(null) } as unknown as RoomService,
-    { submitMove, getSnapshot } as unknown as MatchService,
+    {} as RoomService,
+    {
+      submitMove,
+      resumeMatch: async (...args: unknown[]) => ({
+        snapshot: await getSnapshot(...args),
+        roomId: null,
+      }),
+    } as unknown as MatchService,
     new ClockScheduler(),
   );
   const emit = vi.fn();
@@ -32,6 +38,20 @@ function fixture() {
 const request = (matchId = 'match-a', version = 0) => ({ matchId, version }) as SubmitMoveRequest;
 
 describe('MoveAccepted publication', () => {
+  it('keeps ACCESS_DENIED for invalid cookie authentication so the web can renew the session', async () => {
+    const f = fixture();
+    f.requireGuest.mockRejectedValue(new DomainException(ErrorCode.ACCESS_DENIED));
+    expect(await f.gateway.joinMatch(f.client, { matchId: 'match-a' })).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.ACCESS_DENIED },
+    });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({
+      ok: false,
+      error: { code: ErrorCode.ACCESS_DENIED },
+    });
+    expect(f.getSnapshot).not.toHaveBeenCalled();
+    expect(f.join).not.toHaveBeenCalled();
+  });
   it('emits the exact persisted Ack payload through the server room operator', async () => {
     const f = fixture();
     const payload = { matchId: 'match-a', moveId: 'move', version: 1, stateHash: 'stored' };
