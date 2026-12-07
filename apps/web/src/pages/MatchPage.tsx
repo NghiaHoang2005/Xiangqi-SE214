@@ -316,6 +316,7 @@ export function MatchPage() {
             <ErrorNotice
               error={failure}
               onAction={(action) => {
+                if (action === 'newRoom') return navigate(paths.createRoom);
                 if (action !== 'retry') return navigate(paths.home);
                 setFailure(null);
                 resync();

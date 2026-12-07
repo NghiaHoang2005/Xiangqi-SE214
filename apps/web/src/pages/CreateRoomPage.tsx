@@ -27,7 +27,13 @@ function errorMessage(err: unknown): string {
   return errorView(
     err,
     { message: 'Không tạo được phòng. Vui lòng thử lại.', action: 'retry' },
-    { [ErrorCode.VALIDATION_FAILED]: { message: INVALID_CONFIG_MESSAGE, action: 'reenter' } },
+    {
+      [ErrorCode.VALIDATION_FAILED]: { message: INVALID_CONFIG_MESSAGE, action: 'reenter' },
+      [ErrorCode.ACCESS_DENIED]: {
+        message: 'Không tạo được phòng. Vui lòng thử lại.',
+        action: 'retry',
+      },
+    },
   ).message;
 }
 

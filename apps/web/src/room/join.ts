@@ -11,6 +11,8 @@ const JOIN_FALLBACK: ErrorView = {
 
 export function joinFailure(err: unknown): JoinFailure {
   return errorView(err, JOIN_FALLBACK, {
+    // The guest session may simply need renewing, so trying again can help.
+    [ErrorCode.ACCESS_DENIED]: JOIN_FALLBACK,
     [ErrorCode.VALIDATION_FAILED]: {
       message: 'Mã phòng hoặc liên kết không hợp lệ.',
       action: 'reenter',

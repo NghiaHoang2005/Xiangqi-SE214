@@ -45,7 +45,7 @@ export const ERROR_VIEWS: Record<ErrorKey, ErrorView> = {
   },
   [ErrorCode.GAME_FINISHED]: { message: 'Ván đấu đã kết thúc.', action: 'home' },
   [ErrorCode.RECONNECT_DENIED]: {
-    message: 'Không khôi phục được ghế trong ván này. Một phiên khách mới đã được tạo.',
+    message: 'Không khôi phục được ghế trong ván này. Hãy về trang chủ để bắt đầu ván mới.',
     action: 'home',
   },
   [ErrorCode.AI_UNAVAILABLE]: {
@@ -55,6 +55,10 @@ export const ERROR_VIEWS: Record<ErrorKey, ErrorView> = {
   [ErrorCode.ACCESS_DENIED]: { message: 'Bạn không có quyền xem nội dung này.', action: 'home' },
   [ErrorCode.QUEUE_ALREADY_ACTIVE]: {
     message: 'Bạn đang ở trong hàng đợi xếp hạng.',
+    action: 'wait',
+  },
+  [ErrorCode.DRAW_OFFER_PENDING]: {
+    message: 'Đang có một lời mời hòa chờ trả lời.',
     action: 'wait',
   },
   [ErrorCode.VALIDATION_FAILED]: {

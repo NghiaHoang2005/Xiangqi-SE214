@@ -9,12 +9,14 @@ export interface ErrorNoticeProps {
 
 /** Full-screen error with the next step as a button (FR-25, US-30). */
 export function ErrorNotice({ error, onAction }: ErrorNoticeProps) {
-  const label = error.action === 'home' ? null : ACTION_LABEL[error.action];
+  // A full-page error does not recover by itself, so `wait` becomes a retry here.
+  const action: ErrorAction = error.action === 'wait' ? 'retry' : error.action;
+  const label = action === 'home' ? null : ACTION_LABEL[action];
   return (
     <>
       <p role="alert">{error.message}</p>
       <div className="room-join-actions">
-        {label && <Button onClick={() => onAction(error.action)}>{label}</Button>}
+        {label && <Button onClick={() => onAction(action)}>{label}</Button>}
         <Button variant="secondary" onClick={() => onAction('home')}>
           {ACTION_LABEL.home}
         </Button>
