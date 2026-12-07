@@ -7,6 +7,7 @@ import {
   SIDE_PREFERENCES,
   SIDES,
   TIME_CONTROL_PRESETS,
+  type ConnectionStatePayload,
   type GameEndedPayload,
   type MatchStartedPayload,
   type MoveAcceptedPayload,
@@ -44,7 +45,8 @@ export type MockEvent =
   | { type: 'RoomUpdated'; room: StoredRoom }
   | { type: 'MatchStarted'; payload: MatchStartedPayload }
   | { type: 'MoveAccepted'; payload: MoveAcceptedPayload }
-  | { type: 'GameEnded'; payload: GameEndedPayload };
+  | { type: 'GameEnded'; payload: GameEndedPayload }
+  | { type: 'ConnectionState'; payload: ConnectionStatePayload };
 
 type RoomTable = Record<string, StoredRoom>;
 

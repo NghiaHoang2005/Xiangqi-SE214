@@ -4,6 +4,7 @@ import {
   ErrorCode,
   isMoveRejection,
   squareToIndex,
+  type ConnectionStatePayload,
   type GameEndedPayload,
   type GameMode,
   type MatchSnapshot,
@@ -31,12 +32,13 @@ import {
   type MatchState,
 } from '../match/matchState';
 import { Button, useOptionalToast, type ToastItem } from '../components/ui';
+import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
 import { getServices } from '../services';
-import { withSession } from '../session/bootstrap';
+import { retryConnection, withSession } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
 import { useSessionStore } from '../stores/session';
 
@@ -144,7 +146,8 @@ export function MatchPage() {
   const toast = useOptionalToast();
   const sessionReady = useSessionStore((s) => s.status === 'ready');
   const guestId = useSessionStore((s) => s.session?.guestId);
-  const connected = useConnectionStore((s) => s.status === 'connected');
+  const connectionStatus = useConnectionStore((s) => s.status);
+  const connected = connectionStatus === 'connected';
 
   const [match, setMatch] = useState<MatchState | null>(null);
   const matchRef = useRef<MatchState | null>(null);
@@ -157,6 +160,7 @@ export function MatchPage() {
   const [pending, setPending] = useState<{ move: LocalMove; version: number } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [reconnectDeadlines, setReconnectDeadlines] = useState<Partial<Record<Side, string>>>({});
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -211,17 +215,49 @@ export function MatchPage() {
     [commit, acceptMove, acceptGameEnded],
   );
 
+  const acceptConnectionState = useCallback(
+    (state: ConnectionStatePayload) => {
+      const { side, policyDeadline } = state;
+      setReconnectDeadlines((prev) => {
+        const next = { ...prev };
+        if (policyDeadline) next[side] = policyDeadline;
+        else delete next[side];
+        return next;
+      });
+      const current = matchRef.current;
+      const ownSide = current ? sideOf(current, guestId) : null;
+      // The server sends CONNECTED only on a real transition.
+      if (state.connectionState === 'CONNECTED' && ownSide && side === otherSide(ownSide)) {
+        toast?.show({
+          title: 'Đối thủ đã kết nối lại',
+          message: 'Ván đấu tiếp tục.',
+          variant: 'success',
+        });
+      }
+    },
+    [toast, guestId],
+  );
+
+  // ConnectionState events missed while offline are not replayed, so a deadline kept from
+  // before could outlive the opponent's return. Cleared on the own loss, not on every
+  // JoinMatch: a resync while still connected (NFR-06) misses no event.
+  useEffect(() => {
+    if (!connected) setReconnectDeadlines({});
+  }, [connected]);
+
   // Subscribed before JoinMatch is sent so no move between the two is lost.
   useEffect(() => {
     if (!sessionReady || !connected) return;
     const service = getServices().match;
     const offMove = service.onMoveAccepted(matchId, acceptMove);
     const offEnd = service.onGameEnded(matchId, acceptGameEnded);
+    const offConnection = service.onConnectionState(matchId, acceptConnectionState);
     return () => {
       offMove();
       offEnd();
+      offConnection();
     };
-  }, [matchId, sessionReady, connected, acceptMove, acceptGameEnded]);
+  }, [matchId, sessionReady, connected, acceptMove, acceptGameEnded, acceptConnectionState]);
 
   // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
   // `connected` turns true (docs/api-contract.md §6), and after a hash mismatch (NFR-06).
@@ -373,6 +409,11 @@ export function MatchPage() {
     );
   };
 
+  const opponentDeadline =
+    match.status === 'IN_PROGRESS' && mySide
+      ? (reconnectDeadlines[otherSide(mySide)] ?? null)
+      : null;
+
   return (
     <div className="match-page">
       <h1 className="sr-only">Bàn đấu</h1>
@@ -383,6 +424,12 @@ export function MatchPage() {
         currentTurn={turn}
         isLive={match.status === 'IN_PROGRESS'}
         onFlipBoard={flipBoard}
+      />
+
+      <ConnectionBanner
+        status={connectionStatus}
+        opponentDeadline={opponentDeadline}
+        onReconnect={retryConnection}
       />
 
       <div className="match-layout">

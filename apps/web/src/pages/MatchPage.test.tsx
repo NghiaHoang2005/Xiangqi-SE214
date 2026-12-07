@@ -450,6 +450,130 @@ describe('MatchPage', () => {
     expect(screen.getByRole('img', { name: 'Đang kết nối lại' })).toBeTruthy();
   });
 
+  it('shows a banner while the own socket is reconnecting (FR-20)', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    expect(screen.queryByText('Mất kết nối máy chủ')).toBeNull();
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    expect(screen.getByText('Mất kết nối máy chủ')).toBeTruthy();
+
+    act(() => useConnectionStore.getState().setStatus('connected'));
+    expect(screen.queryByText('Mất kết nối máy chủ')).toBeNull();
+  });
+
+  it('shows the opponent reconnect deadline until the opponent is back (FR-20)', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const disconnectedAt = new Date();
+    const policyDeadline = new Date(disconnectedAt.getTime() + 600_000);
+
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'BLACK',
+          connectionState: 'RECONNECTING',
+          disconnectedAt: disconnectedAt.toISOString(),
+          policyDeadline: policyDeadline.toISOString(),
+        },
+      }),
+    );
+    expect(screen.getByText('Đối thủ mất kết nối')).toBeTruthy();
+    expect(screen.getByText(/^Còn (10:00|09:5\d)$/)).toBeTruthy();
+
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'BLACK',
+          connectionState: 'CONNECTED',
+          disconnectedAt: null,
+          policyDeadline: null,
+        },
+      }),
+    );
+    expect(screen.queryByText('Đối thủ mất kết nối')).toBeNull();
+    expect(await screen.findByText('Đối thủ đã kết nối lại')).toBeTruthy();
+  });
+
+  it('drops an opponent deadline missed while offline once the match is rejoined', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const disconnectedAt = new Date();
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'BLACK',
+          connectionState: 'RECONNECTING',
+          disconnectedAt: disconnectedAt.toISOString(),
+          policyDeadline: new Date(disconnectedAt.getTime() + 600_000).toISOString(),
+        },
+      }),
+    );
+    expect(screen.getByText('Đối thủ mất kết nối')).toBeTruthy();
+
+    act(() => useConnectionStore.getState().setStatus('reconnecting'));
+    act(() => useConnectionStore.getState().setStatus('connected'));
+
+    await waitFor(() => expect(screen.queryByText('Đối thủ mất kết nối')).toBeNull());
+  });
+
+  it('keeps the opponent deadline through a resync while still connected', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const disconnectedAt = new Date();
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'BLACK',
+          connectionState: 'RECONNECTING',
+          disconnectedAt: disconnectedAt.toISOString(),
+          policyDeadline: new Date(disconnectedAt.getTime() + 600_000).toISOString(),
+        },
+      }),
+    );
+    vi.spyOn(red.match, 'submitMove').mockRejectedValueOnce(
+      new ApiRequestError({ code: 'NETWORK_ERROR', message: 'down' }),
+    );
+    const join = vi.spyOn(red.match, 'joinMatch');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await waitFor(() => expect(join).toHaveBeenCalled());
+    await act(async () => {
+      await join.mock.results[0]?.value;
+    });
+    expect(screen.getByText('Đối thủ mất kết nối')).toBeTruthy();
+  });
+
+  it('does not announce a reconnect for the own side', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'RED',
+          connectionState: 'CONNECTED',
+          disconnectedAt: null,
+          policyDeadline: null,
+        },
+      }),
+    );
+
+    expect(screen.queryByText('Đối thủ đã kết nối lại')).toBeNull();
+  });
+
   it('disables draw and resign until those features exist', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);
