@@ -122,93 +122,90 @@ export class MatchService {
     roomId: string | null;
     connectionChange?: ConnectionStatePayload;
   }> {
-    const denied = () => new DomainException(ErrorCode.RECONNECT_DENIED);
+    const denied = () => new DomainException(ErrorCode.ACCESS_DENIED);
+    if (!guestId) throw denied();
     const matchId = request?.matchId;
-    if (!guestId || typeof matchId !== 'string' || !UUID.test(matchId)) throw denied();
+    if (typeof matchId !== 'string' || !UUID.test(matchId)) {
+      throw new DomainException(ErrorCode.NOT_FOUND);
+    }
     const afterPly = request?.afterPly ?? 0;
     let ended: Match | null = null;
-    let result;
-    try {
-      result = await this.repository.withLockedMatch(
-        matchId,
-        async (tx, match) => {
-          const side =
-            match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
-          if (!side) throw denied();
-          const now = this.clock.now();
-          const seat = match.roomId
-            ? await tx.roomSeat.findUnique({
-                where: { roomId_side: { roomId: match.roomId, side } },
-              })
-            : null;
-          if (match.roomId && seat?.guestId !== guestId) throw denied();
-          // Validate the cursor before making any persistent change.
-          if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
-            invalid('afterPly');
-          const last = await tx.move.findFirst({
-            where: { matchId },
-            orderBy: { ply: 'desc' },
+    const result = await this.repository.withLockedMatch(
+      matchId,
+      async (tx, match) => {
+        const side =
+          match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+        if (!side) throw denied();
+        const now = this.clock.now();
+        const seat = match.roomId
+          ? await tx.roomSeat.findUnique({
+              where: { roomId_side: { roomId: match.roomId, side } },
+            })
+          : null;
+        if (match.roomId && seat?.guestId !== guestId) throw denied();
+        // Validate the cursor before making any persistent change.
+        if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
+          invalid('afterPly');
+        const last = await tx.move.findFirst({
+          where: { matchId },
+          orderBy: { ply: 'desc' },
+        });
+        if (afterPly > (last?.ply ?? 0)) invalid('afterPly');
+        // A flag that fell before the deadline check still ends the match and is returned.
+        ended = await this.repository.timeoutLocked(tx, match, now);
+        const current = ended ?? match;
+        if (
+          current.status === 'IN_PROGRESS' &&
+          seat &&
+          ((seat.disconnectedAt &&
+            now.getTime() >= seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS) ||
+            (seat.connectionState !== 'CONNECTED' && !seat.disconnectedAt))
+        ) {
+          throw new DomainException(
+            ErrorCode.RECONNECT_DENIED,
+            'Reconnect window expired',
+            undefined,
+            {
+              reason: 'RECONNECT_WINDOW_EXPIRED',
+              policyDeadline: seat.disconnectedAt
+                ? new Date(seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS).toISOString()
+                : null,
+            },
+          );
+        }
+        let connectionChange: ConnectionStatePayload | undefined;
+        if (
+          current.status === 'IN_PROGRESS' &&
+          seat &&
+          (seat.connectionState !== 'CONNECTED' || seat.disconnectedAt !== null)
+        ) {
+          await tx.roomSeat.update({
+            where: { roomId_side: { roomId: seat.roomId, side } },
+            data: { connectionState: 'CONNECTED', disconnectedAt: null },
           });
-          if (afterPly > (last?.ply ?? 0)) invalid('afterPly');
-          // A flag that fell before the deadline check still ends the match and is returned.
-          ended = await this.repository.timeoutLocked(tx, match, now);
-          const current = ended ?? match;
-          if (
-            current.status === 'IN_PROGRESS' &&
-            seat &&
-            ((seat.disconnectedAt &&
-              now.getTime() >= seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS) ||
-              (seat.connectionState !== 'CONNECTED' && !seat.disconnectedAt))
-          ) {
-            throw new DomainException(
-              ErrorCode.RECONNECT_DENIED,
-              'Reconnect window expired',
-              undefined,
-              {
-                reason: 'RECONNECT_WINDOW_EXPIRED',
-                policyDeadline: seat.disconnectedAt
-                  ? new Date(seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS).toISOString()
-                  : null,
-              },
-            );
-          }
-          let connectionChange: ConnectionStatePayload | undefined;
-          if (
-            current.status === 'IN_PROGRESS' &&
-            seat &&
-            (seat.connectionState !== 'CONNECTED' || seat.disconnectedAt !== null)
-          ) {
-            await tx.roomSeat.update({
-              where: { roomId_side: { roomId: seat.roomId, side } },
-              data: { connectionState: 'CONNECTED', disconnectedAt: null },
-            });
-            connectionChange = {
-              matchId,
-              side,
-              connectionState: 'CONNECTED',
-              disconnectedAt: null,
-              policyDeadline: null,
-            };
-          }
-          // SubmitMove and finalization use this same match lock. History and snapshot
-          // therefore describe one committed boundary, including a non-move version change.
-          const snapshot = await this.buildSnapshot(tx, current, now, last);
-          const moves = await tx.move.findMany({
-            where: { matchId, ply: { gt: afterPly, lte: snapshot.ply } },
-            orderBy: { ply: 'asc' },
-          });
-          return {
-            snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
-            roomId: match.roomId,
-            connectionChange,
+          connectionChange = {
+            matchId,
+            side,
+            connectionState: 'CONNECTED',
+            disconnectedAt: null,
+            policyDeadline: null,
           };
-        },
-        true,
-      );
-    } catch (error) {
-      if (error instanceof DomainException && error.code === ErrorCode.NOT_FOUND) throw denied();
-      throw error;
-    }
+        }
+        // SubmitMove and finalization use this same match lock. History and snapshot
+        // therefore describe one committed boundary, including a non-move version change.
+        const snapshot = await this.buildSnapshot(tx, current, now, last);
+        const moves = await tx.move.findMany({
+          where: { matchId, ply: { gt: afterPly, lte: snapshot.ply } },
+          orderBy: { ply: 'asc' },
+        });
+        return {
+          snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
+          roomId: match.roomId,
+          connectionChange,
+        };
+      },
+      true,
+    );
     if (ended) this.publishEnded(ended);
     return result;
   }

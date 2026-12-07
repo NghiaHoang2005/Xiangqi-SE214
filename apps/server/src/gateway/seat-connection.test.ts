@@ -23,21 +23,24 @@ function fixture() {
           },
         },
   );
-  const getSnapshot = vi.fn().mockResolvedValue({ matchId: 'match' });
-  const trackMatch = vi.fn().mockResolvedValue('room');
+  const getSnapshot = vi.fn().mockResolvedValue({
+    matchId: 'match',
+    players: { RED: { guestId: 'red' }, BLACK: { guestId: 'black' } },
+  });
+  const connectionChange = vi.fn().mockReturnValue(undefined);
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'red' });
   const matchIdForRoom = vi.fn().mockResolvedValue('match');
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
     {
       disconnect,
-      trackMatch,
       matchIdForRoom,
     } as unknown as RoomService,
     {
       resumeMatch: async (...args: unknown[]) => ({
         snapshot: await getSnapshot(...args),
-        roomId: await trackMatch(),
+        roomId: 'room',
+        connectionChange: connectionChange(),
       }),
     } as unknown as MatchService,
     new ClockScheduler(),
@@ -69,7 +72,15 @@ function fixture() {
       },
     };
   }
-  return { gateway, disconnect, getSnapshot, trackMatch, socket, requireGuest, matchIdForRoom };
+  return {
+    gateway,
+    disconnect,
+    getSnapshot,
+    connectionChange,
+    socket,
+    requireGuest,
+    matchIdForRoom,
+  };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -163,11 +174,36 @@ describe('gateway seat presence', () => {
     expect(await f.gateway.joinMatch(red.client, { matchId: 'match' })).toMatchObject({
       ok: false,
     });
+    expect(red.client.data.presenceRooms).toBeUndefined();
     red.drop();
     await tick();
     await tick();
-    expect(f.trackMatch).not.toHaveBeenCalled();
     expect(f.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('sends a resumed CONNECTED state to the opponent only, like RECONNECTING', async () => {
+    const f = fixture();
+    f.connectionChange.mockReturnValue({
+      matchId: 'match',
+      side: 'RED',
+      connectionState: 'CONNECTED',
+      disconnectedAt: null,
+      policyDeadline: null,
+    });
+    const red = f.socket('red', 'red');
+    const redTab = f.socket('red-tab', 'red', new Set(['match:match']));
+    const black = f.socket('black', 'black', new Set(['room:room']));
+    const outsider = f.socket('other', 'other', new Set(['match:match']));
+    expect(await f.gateway.joinMatch(red.client, { matchId: 'match' })).toMatchObject({
+      ok: true,
+    });
+    expect(black.client.emit).toHaveBeenCalledWith(
+      ServerEvent.ConnectionState,
+      expect.objectContaining({ side: 'RED', connectionState: 'CONNECTED' }),
+    );
+    expect(red.client.emit).not.toHaveBeenCalled();
+    expect(redTab.client.emit).not.toHaveBeenCalled();
+    expect(outsider.client.emit).not.toHaveBeenCalled();
   });
 
   it('does not queue a waiting-room disconnect behind unrelated match work', async () => {

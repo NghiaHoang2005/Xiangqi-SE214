@@ -11,11 +11,11 @@ import {
 } from '@nestjs/websockets';
 import {
   ClientEvent,
-  ErrorCode,
   ServerEvent,
   SystemEvent,
   type Ack,
   type CloseRoomRequest,
+  type ConnectionStatePayload,
   type CreateRoomRequest,
   type GuestSessionView,
   type JoinRoomRequest,
@@ -36,7 +36,6 @@ import type { MatchEnd } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
-import { DomainException } from '../common/domain.exception';
 
 function socketRoomName(roomId: string): string {
   return `room:${roomId}`;
@@ -159,13 +158,23 @@ export class GameGateway
     const { connectionChange, ...view } = room;
     this.queueRoomEvents(view);
     if (!connectionChange) return;
+    const seated = view.seats.map((seat) => seat.guestId);
+    this.notifyOpponents(roomId, guestId, seated, connectionChange);
+  }
+
+  private notifyOpponents(
+    roomId: string,
+    guestId: string,
+    seatedGuestIds: Array<string | null>,
+    payload: ConnectionStatePayload,
+  ): void {
     const roomName = socketRoomName(roomId);
-    const matchRoom = `match:${connectionChange.matchId}`;
-    for (const seat of view.seats) {
-      if (seat.guestId === guestId) continue;
-      for (const socket of this.connectedSockets(seat.guestId)) {
+    const matchRoom = `match:${payload.matchId}`;
+    for (const opponent of seatedGuestIds) {
+      if (!opponent || opponent === guestId) continue;
+      for (const socket of this.connectedSockets(opponent)) {
         if (socket.rooms.has(roomName) || socket.rooms.has(matchRoom)) {
-          socket.emit(ServerEvent.ConnectionState, connectionChange);
+          socket.emit(ServerEvent.ConnectionState, payload);
         }
       }
     }
@@ -233,14 +242,7 @@ export class GameGateway
   ): Promise<Ack<JoinMatchResult>> {
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
-        let guest: GuestSessionView;
-        try {
-          guest = await this.authenticateGuest(client);
-        } catch (error) {
-          if (error instanceof DomainException && error.code === ErrorCode.ACCESS_DENIED)
-            throw new DomainException(ErrorCode.RECONNECT_DENIED);
-          throw error;
-        }
+        const guest = await this.authenticateGuest(client);
         return this.inMatchOrder(payload?.matchId, async () => {
           const { snapshot, roomId, connectionChange } = await this.matches.resumeMatch(
             guest.guestId,
@@ -252,13 +254,8 @@ export class GameGateway
             await client.join(socketRoomName(roomId));
           }
           if (connectionChange && roomId) {
-            try {
-              this.server
-                .to([`match:${snapshot.matchId}`, socketRoomName(roomId)])
-                .emit(ServerEvent.ConnectionState, connectionChange);
-            } catch {
-              this.logger.warn(`ConnectionState delivery failed matchId=${snapshot.matchId}`);
-            }
+            const players = Object.values(snapshot.players).map((player) => player.guestId);
+            this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
           }
           return snapshot;
         });

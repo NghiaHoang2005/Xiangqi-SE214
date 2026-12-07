@@ -224,13 +224,6 @@ export class RoomService {
     return match?.matchId ?? null;
   }
 
-  async trackMatch(guestId: string, matchId: string): Promise<string | null> {
-    const match = await this.db.match.findUnique({ where: { matchId } });
-    if (!match?.roomId || (match.redGuestId !== guestId && match.blackGuestId !== guestId))
-      return null;
-    return match.roomId;
-  }
-
   async disconnect(
     roomId: string,
     guestId: string,

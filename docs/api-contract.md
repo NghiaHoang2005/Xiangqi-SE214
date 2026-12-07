@@ -105,8 +105,9 @@ socket gets the match events and the state after a reload.
   `JoinMatch` gets no `MoveAccepted` / `GameEnded`.
 - Socket.IO forgets room membership on reconnect, so the client sends `JoinMatch` on opening
   `/match/:matchId` **and after every reconnect**, then replaces its state with the snapshot.
-- Errors for this flow only: `RECONNECT_DENIED` (missing, invalid or expired cookie token;
-  unknown/malformed match; wrong player or room seat). Other API authentication errors stay unchanged.
+- Errors: `NOT_FOUND` (unknown or malformed `matchId`), `ACCESS_DENIED` (missing, invalid or
+  expired session; no seat in the match), `RECONNECT_DENIED` only when the reconnect window of
+  a disconnected seat has expired (see Session resume).
 - `afterPly` is the last committed **move ply** held locally, not a match version. It must be
   a safe integer in `[0, snapshot.ply]`; null, strings, fractions and future cursors return
   `VALIDATION_FAILED` with `details.field = 'afterPly'`. Omitted means 0 for older callers.
@@ -312,13 +313,20 @@ Confirmed by the team on 2026-11-25:
 `ServerEventPayloads.ConnectionState` is the exported `ConnectionStatePayload`:
 
 ```ts
-{
-  matchId: string;
-  side: 'RED' | 'BLACK';
-  connectionState: 'RECONNECTING';
-  disconnectedAt: string;
-  policyDeadline: string;
-}
+| {
+    matchId: string;
+    side: 'RED' | 'BLACK';
+    connectionState: 'RECONNECTING';
+    disconnectedAt: string;
+    policyDeadline: string;
+  }
+| {
+    matchId: string;
+    side: 'RED' | 'BLACK';
+    connectionState: 'CONNECTED';
+    disconnectedAt: null;
+    policyDeadline: null;
+  }
 ```
 
 Both timestamps are server-generated ISO 8601 UTC strings, with milliseconds.
@@ -335,9 +343,9 @@ Presence joins and disconnect callbacks are serialized per authenticated guest i
 single gateway process, including joins still awaiting authorization. Waiting rooms keep
 DISCONNECTED and RoomUpdated behavior without ConnectionState notifications.
 
-On a successful active-seat restoration, ConnectionState is also emitted to the union of
-room and match subscribers with `connectionState: 'CONNECTED'`, `disconnectedAt: null`,
-and `policyDeadline: null`. Socket.IO deduplicates sockets subscribed to both rooms.
+On a successful active-seat restoration, ConnectionState is also emitted with
+`connectionState: 'CONNECTED'`, `disconnectedAt: null` and `policyDeadline: null`, to the
+same recipients as RECONNECTING: the opponent's sockets subscribed to that room or match.
 No transition event is emitted for repeated resume or a finished match.
 The deadline is enforced by JoinMatch; connection tracking itself performs no scheduler,
 forfeit, clock pause, move or result mutation. Finished matches emit no disconnect event.

@@ -128,22 +128,22 @@ describe('resume synchronization boundary', () => {
       expect(f.tx.roomSeat.update).not.toHaveBeenCalled();
     },
   );
-  it('denies a different player, wrong seat or malformed match', async () => {
+  it('keeps ACCESS_DENIED for another player or seat and NOT_FOUND for a malformed match', async () => {
     const f = fixture();
     await expect(
       f.service.resumeMatch(randomUUID(), { matchId: f.match.matchId }),
-    ).rejects.toMatchObject({ code: 'RECONNECT_DENIED' });
+    ).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     f.seat.guestId = randomUUID();
-    await expect(f.resume()).rejects.toMatchObject({ code: 'RECONNECT_DENIED' });
+    await expect(f.resume()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     await expect(
       f.service.resumeMatch(f.match.redGuestId!, { matchId: 'bad' }),
-    ).rejects.toMatchObject({ code: 'RECONNECT_DENIED' });
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(f.tx.roomSeat.update).not.toHaveBeenCalled();
   });
-  it('denies a missing match without changing presence', async () => {
+  it('answers NOT_FOUND for a missing match without changing presence', async () => {
     const f = fixture();
     f.tx.$queryRaw.mockResolvedValue([]);
-    await expect(f.resume()).rejects.toMatchObject({ code: 'RECONNECT_DENIED' });
+    await expect(f.resume()).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(f.tx.roomSeat.update).not.toHaveBeenCalled();
   });
   it('returns frozen finished boards after grace without restoring the seat', async () => {

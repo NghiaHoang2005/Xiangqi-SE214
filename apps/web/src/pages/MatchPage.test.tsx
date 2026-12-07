@@ -427,6 +427,20 @@ describe('MatchPage', () => {
     expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
   });
 
+  it('explains an expired reconnect window without offering a retry', async () => {
+    const { red, matchId } = await startMatch();
+    vi.spyOn(red.match, 'joinMatch').mockRejectedValue(
+      new ApiRequestError({ code: 'RECONNECT_DENIED', message: 'Reconnect window expired' }),
+    );
+    await actAs(red);
+    renderMatch(matchId);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+    );
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+  });
+
   it('reports the real socket state instead of a fixed "connected"', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);

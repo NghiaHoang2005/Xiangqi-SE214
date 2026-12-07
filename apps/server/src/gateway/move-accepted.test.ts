@@ -14,7 +14,7 @@ function fixture() {
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'guest' });
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
-    { trackMatch: vi.fn().mockResolvedValue(null) } as unknown as RoomService,
+    {} as RoomService,
     {
       submitMove,
       resumeMatch: async (...args: unknown[]) => ({
@@ -38,12 +38,12 @@ function fixture() {
 const request = (matchId = 'match-a', version = 0) => ({ matchId, version }) as SubmitMoveRequest;
 
 describe('MoveAccepted publication', () => {
-  it('maps invalid cookie authentication to RECONNECT_DENIED only for JoinMatch', async () => {
+  it('keeps ACCESS_DENIED for invalid cookie authentication so the web can renew the session', async () => {
     const f = fixture();
     f.requireGuest.mockRejectedValue(new DomainException(ErrorCode.ACCESS_DENIED));
     expect(await f.gateway.joinMatch(f.client, { matchId: 'match-a' })).toMatchObject({
       ok: false,
-      error: { code: ErrorCode.RECONNECT_DENIED },
+      error: { code: ErrorCode.ACCESS_DENIED },
     });
     expect(await f.gateway.submitMove(f.client, request())).toMatchObject({
       ok: false,

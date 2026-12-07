@@ -432,7 +432,7 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     }
     expect(
       await ack(outsider.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
-    ).toMatchObject({ ok: false, error: { code: 'RECONNECT_DENIED' } });
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
     const request = move(a.stored.matchId);
     const started = performance.now();
     const accepted = await ack<MoveAcceptedPayload>(a.red.socket, ClientEvent.SubmitMove, request);
@@ -664,12 +664,12 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     expect(events).toHaveLength(1);
   });
 
-  it('denies missing or expired credentials and malformed or unknown match IDs', async () => {
+  it('keeps NOT_FOUND and ACCESS_DENIED for bad match IDs and credentials', async () => {
     const a = await match();
     for (const matchId of ['invalid', randomUUID()])
       expect(await ack(a.red.socket, ClientEvent.JoinMatch, { matchId })).toMatchObject({
         ok: false,
-        error: { code: 'RECONNECT_DENIED' },
+        error: { code: 'NOT_FOUND' },
       });
     await db.guestSession.update({
       where: { guestId: a.red.guestId },
@@ -677,12 +677,12 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     });
     expect(
       await ack(a.red.socket, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
-    ).toMatchObject({ ok: false, error: { code: 'RECONNECT_DENIED' } });
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
     const anonymous = io(baseUrl, { transports: ['websocket'], reconnection: false });
     sockets.push(anonymous);
     expect(
       await ack(anonymous, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
-    ).toMatchObject({ ok: false, error: { code: 'RECONNECT_DENIED' } });
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
     const invalidToken = io(baseUrl, {
       transports: ['websocket'],
       reconnection: false,
@@ -691,6 +691,6 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     sockets.push(invalidToken);
     expect(
       await ack(invalidToken, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
-    ).toMatchObject({ ok: false, error: { code: 'RECONNECT_DENIED' } });
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
   });
 });
