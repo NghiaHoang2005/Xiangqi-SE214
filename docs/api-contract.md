@@ -126,7 +126,9 @@ JoinMatch revalidates the existing HttpOnly guest cookie on every call. Body gue
 are never authorization inputs; tokens are never returned or logged. For a room-backed
 match both the match player and the persisted room seat must agree.
 
-Resume locks room then match, matching disconnect's lock order. For IN_PROGRESS seats,
+Resume locks room then match; the room lock serializes it with disconnect, which locks only
+the room. The match clock timeout check runs first, so a flag that fell returns the finished
+match instead of a denial. For a still IN_PROGRESS seat,
 `now < disconnectedAt + RECONNECT_GRACE_MS` is required when disconnectedAt exists.
 At the exact deadline and afterwards the Ack is `RECONNECT_DENIED`, with
 `details.reason = 'RECONNECT_WINDOW_EXPIRED'` and the original `policyDeadline`.
@@ -134,7 +136,7 @@ No timestamp is cleared and no deadline is extended, even if the forfeit job is 
 A disconnected seat without a timestamp is also denied (fail closed).
 Before the deadline a valid resume atomically clears disconnectedAt and restores CONNECTED.
 Repeated joins and additional tabs are idempotent. Match version and clocks are not reset.
-The existing match clock timeout check still applies. A finished match returns its frozen
+A finished match returns its frozen
 board, result and catch-up history without restoring the seat or restarting the clock.
 
 The socket subscribes to both match and room events and registers presence before the next
@@ -163,10 +165,10 @@ so existing callers can continue replacing state as before.
 
 JoinRoom retains waiting-room restoration, but never restores a started room's seat.
 Started-room callers must complete JoinMatch; JoinRoom cannot clear a reconnect deadline.
-SCRUM-181 must finalize expired seats using the persisted deadline and the same lock order,
-rechecking state under lock. DISCONNECT_FORFEIT is a terminal endReason, not an existing
-API error code; this task rejects expired resume but does not schedule or finalize forfeits.
-The current base does not contain SCRUM-171's finalize API, so no dependency on it is added.
+SCRUM-181 must finalize expired seats through `finalizeMatch` with
+`endReason: 'DISCONNECT_FORFEIT'`, using the persisted deadline and rechecking the seat under
+lock. DISCONNECT_FORFEIT is a terminal endReason, not an API error code; resume rejects an
+expired seat but does not schedule or finalize forfeits.
 
 ### Moving — `SubmitMove`
 

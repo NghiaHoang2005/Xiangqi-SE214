@@ -101,6 +101,22 @@ describe('resume synchronization boundary', () => {
       expect(f.tx.match.update).not.toHaveBeenCalled();
     },
   );
+  it('returns a flag that fell after the grace deadline instead of denying it', async () => {
+    const f = fixture();
+    f.now.setTime(new Date('2026-12-03T00:16:00Z').getTime());
+    f.tx.match.update.mockImplementation(async ({ data }) => ({
+      ...f.match,
+      ...data,
+      version: f.match.version + 1,
+    }));
+    const { snapshot, connectionChange } = await f.resume();
+    expect(snapshot).toMatchObject({
+      status: 'FINISHED',
+      result: { endReason: 'TIMEOUT', winner: 'BLACK' },
+    });
+    expect(connectionChange).toBeUndefined();
+    expect(f.tx.roomSeat.update).not.toHaveBeenCalled();
+  });
   it.each([-1, 1.5, NaN, Infinity, 1, null, '0'])(
     'rejects invalid cursor %s without restoring presence',
     async (cursor) => {

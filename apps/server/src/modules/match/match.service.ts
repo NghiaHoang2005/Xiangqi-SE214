@@ -150,8 +150,11 @@ export class MatchService {
             orderBy: { ply: 'desc' },
           });
           if (afterPly > (last?.ply ?? 0)) invalid('afterPly');
+          // A flag that fell before the deadline check still ends the match and is returned.
+          ended = await this.repository.timeoutLocked(tx, match, now);
+          const current = ended ?? match;
           if (
-            match.status === 'IN_PROGRESS' &&
+            current.status === 'IN_PROGRESS' &&
             seat &&
             ((seat.disconnectedAt &&
               now.getTime() >= seat.disconnectedAt.getTime() + RECONNECT_GRACE_MS) ||
@@ -169,8 +172,6 @@ export class MatchService {
               },
             );
           }
-          ended = await this.repository.timeoutLocked(tx, match, now);
-          const current = ended ?? match;
           let connectionChange: ConnectionStatePayload | undefined;
           if (
             current.status === 'IN_PROGRESS' &&
@@ -208,7 +209,7 @@ export class MatchService {
       if (error instanceof DomainException && error.code === ErrorCode.NOT_FOUND) throw denied();
       throw error;
     }
-    if (ended) this.publishTimeout(ended);
+    if (ended) this.publishEnded(ended);
     return result;
   }
 

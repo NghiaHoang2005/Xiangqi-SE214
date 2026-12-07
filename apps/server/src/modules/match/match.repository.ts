@@ -172,7 +172,7 @@ export class MatchRepository {
   ): Promise<T> {
     if (!UUID.test(matchId)) throw new DomainException(ErrorCode.NOT_FOUND);
     return this.db.$transaction(async (tx) => {
-      // Presence writers lock room before match; resume must use the same order.
+      // Serializes resume with disconnect, which holds only the room lock.
       if (lockRoom)
         await tx.$queryRaw`
         SELECT room_id FROM room

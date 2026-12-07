@@ -251,10 +251,10 @@ export class GameGateway
             this.trackRoom(client, roomId);
             await client.join(socketRoomName(roomId));
           }
-          if (connectionChange) {
+          if (connectionChange && roomId) {
             try {
               this.server
-                .to([`match:${snapshot.matchId}`, socketRoomName(roomId!)])
+                .to([`match:${snapshot.matchId}`, socketRoomName(roomId)])
                 .emit(ServerEvent.ConnectionState, connectionChange);
             } catch {
               this.logger.warn(`ConnectionState delivery failed matchId=${snapshot.matchId}`);
