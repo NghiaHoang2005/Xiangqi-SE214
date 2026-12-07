@@ -8,7 +8,6 @@ import type { MatchService } from '../modules/match/match.service';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
 
 function fixture() {
-  const sockets = new Map<string, Socket>();
   const disconnect = vi.fn(async (_room, _guest, hasSocket) =>
     hasSocket()
       ? null
@@ -27,18 +26,18 @@ function fixture() {
   const getSnapshot = vi.fn().mockResolvedValue({ matchId: 'match' });
   const trackMatch = vi.fn().mockResolvedValue('room');
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'red' });
+  const matchIdForRoom = vi.fn().mockResolvedValue('match');
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
     {
       disconnect,
       trackMatch,
-      matchIdForRoom: vi.fn().mockResolvedValue('match'),
+      matchIdForRoom,
     } as unknown as RoomService,
     { getSnapshot } as unknown as MatchService,
     new ClockScheduler(),
   );
   gateway.server = {
-    sockets: { sockets, adapter: { rooms: new Map() } },
     in: () => ({ fetchSockets: async () => [] }),
   } as unknown as Server;
   function socket(id: string, guestId: string, rooms = new Set<string>()) {
@@ -55,7 +54,6 @@ function fixture() {
       }),
       emit: vi.fn(),
     } as unknown as Socket;
-    sockets.set(id, client);
     gateway.handleConnection(client);
     return {
       client,
@@ -66,7 +64,7 @@ function fixture() {
       },
     };
   }
-  return { gateway, disconnect, getSnapshot, trackMatch, socket, requireGuest };
+  return { gateway, disconnect, getSnapshot, trackMatch, socket, requireGuest, matchIdForRoom };
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -165,5 +163,35 @@ describe('gateway seat presence', () => {
     await tick();
     expect(f.trackMatch).not.toHaveBeenCalled();
     expect(f.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('does not queue a waiting-room disconnect behind unrelated match work', async () => {
+    const f = fixture();
+    f.matchIdForRoom.mockResolvedValue(null);
+    const red = f.socket('red', 'red', new Set(['room:room']));
+    const blocker = f.socket('blocker', 'other');
+    f.getSnapshot.mockReturnValue(new Promise(() => undefined));
+    void f.gateway.joinMatch(blocker.client, {} as never);
+    await vi.waitFor(() => expect(f.getSnapshot).toHaveBeenCalled());
+    red.drop();
+    await vi.waitFor(() => expect(f.disconnect).toHaveBeenCalled());
+  });
+
+  it('tracks each guest socket until it drops, then notifies the opponent once', async () => {
+    const f = fixture();
+    const red = f.socket('red', 'red', new Set(['room:room']));
+    const staleRed = f.socket('red-old', 'red', new Set(['room:room']));
+    const black = f.socket('black', 'black', new Set(['room:room']));
+    staleRed.drop();
+    await vi.waitFor(() => expect(f.disconnect).toHaveBeenCalledTimes(1));
+    expect(await f.disconnect.mock.results[0].value).toBeNull();
+    red.drop();
+    await vi.waitFor(() =>
+      expect(black.client.emit).toHaveBeenCalledWith(
+        ServerEvent.ConnectionState,
+        expect.objectContaining({ side: 'RED' }),
+      ),
+    );
+    expect(black.client.emit).toHaveBeenCalledTimes(1);
   });
 });
