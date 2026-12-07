@@ -31,12 +31,13 @@ import {
   stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
-import { Button, ErrorNotice, useOptionalToast, type ToastItem } from '../components/ui';
-import { ERROR_VIEWS, errorCodeOf, errorView, type ErrorView } from '../lib/errorMessages';
+import { Button, useOptionalToast, type ToastItem } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
+import { ErrorNotice } from '../components/ui/ErrorNotice';
+import { ERROR_VIEWS, errorCodeOf, errorView, type ErrorView } from '../lib/errorMessages';
 import { getServices } from '../services';
 import { withSession } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
