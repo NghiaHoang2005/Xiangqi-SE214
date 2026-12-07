@@ -58,6 +58,10 @@ function matchFailure(err: unknown): MatchFailure {
         message: 'Bạn không phải người chơi của ván đấu này.',
         action: 'home',
       },
+      [ErrorCode.RECONNECT_DENIED]: {
+        message: 'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+        action: 'home',
+      },
     },
   );
 }

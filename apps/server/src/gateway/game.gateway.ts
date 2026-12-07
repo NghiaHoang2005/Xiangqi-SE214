@@ -15,11 +15,12 @@ import {
   SystemEvent,
   type Ack,
   type CloseRoomRequest,
+  type ConnectionStatePayload,
   type CreateRoomRequest,
   type GuestSessionView,
   type JoinRoomRequest,
   type JoinMatchRequest,
-  type MatchSnapshot,
+  type JoinMatchResult,
   type MatchStartedPayload,
   type PingResult,
   type RequestEnvelope,
@@ -157,13 +158,23 @@ export class GameGateway
     const { connectionChange, ...view } = room;
     this.queueRoomEvents(view);
     if (!connectionChange) return;
+    const seated = view.seats.map((seat) => seat.guestId);
+    this.notifyOpponents(roomId, guestId, seated, connectionChange);
+  }
+
+  private notifyOpponents(
+    roomId: string,
+    guestId: string,
+    seatedGuestIds: Array<string | null>,
+    payload: ConnectionStatePayload,
+  ): void {
     const roomName = socketRoomName(roomId);
-    const matchRoom = `match:${connectionChange.matchId}`;
-    for (const seat of view.seats) {
-      if (seat.guestId === guestId) continue;
-      for (const socket of this.connectedSockets(seat.guestId)) {
+    const matchRoom = `match:${payload.matchId}`;
+    for (const opponent of seatedGuestIds) {
+      if (!opponent || opponent === guestId) continue;
+      for (const socket of this.connectedSockets(opponent)) {
         if (socket.rooms.has(roomName) || socket.rooms.has(matchRoom)) {
-          socket.emit(ServerEvent.ConnectionState, connectionChange);
+          socket.emit(ServerEvent.ConnectionState, payload);
         }
       }
     }
@@ -228,15 +239,24 @@ export class GameGateway
   joinMatch(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: JoinMatchRequest | undefined,
-  ): Promise<Ack<MatchSnapshot>> {
+  ): Promise<Ack<JoinMatchResult>> {
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
         const guest = await this.authenticateGuest(client);
         return this.inMatchOrder(payload?.matchId, async () => {
-          const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
+          const { snapshot, roomId, connectionChange } = await this.matches.resumeMatch(
+            guest.guestId,
+            payload,
+          );
           await client.join(`match:${snapshot.matchId}`);
-          const roomId = await this.rooms.trackMatch(guest.guestId, snapshot.matchId);
-          if (roomId) this.trackRoom(client, roomId);
+          if (roomId) {
+            this.trackRoom(client, roomId);
+            await client.join(socketRoomName(roomId));
+          }
+          if (connectionChange && roomId) {
+            const players = Object.values(snapshot.players).map((player) => player.guestId);
+            this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
+          }
           return snapshot;
         });
       });
