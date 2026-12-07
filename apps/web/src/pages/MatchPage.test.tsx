@@ -523,6 +523,37 @@ describe('MatchPage', () => {
     await waitFor(() => expect(screen.queryByText('Đối thủ mất kết nối')).toBeNull());
   });
 
+  it('keeps the opponent deadline through a resync while still connected', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+    const disconnectedAt = new Date();
+    act(() =>
+      bus.publish({
+        type: 'ConnectionState',
+        payload: {
+          matchId,
+          side: 'BLACK',
+          connectionState: 'RECONNECTING',
+          disconnectedAt: disconnectedAt.toISOString(),
+          policyDeadline: new Date(disconnectedAt.getTime() + 600_000).toISOString(),
+        },
+      }),
+    );
+    vi.spyOn(red.match, 'submitMove').mockRejectedValueOnce(
+      new ApiRequestError({ code: 'NETWORK_ERROR', message: 'down' }),
+    );
+    const join = vi.spyOn(red.match, 'joinMatch');
+
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+
+    await waitFor(() => expect(join).toHaveBeenCalled());
+    await act(async () => {
+      await join.mock.results[0]?.value;
+    });
+    expect(screen.getByText('Đối thủ mất kết nối')).toBeTruthy();
+  });
+
   it('does not announce a reconnect for the own side', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);

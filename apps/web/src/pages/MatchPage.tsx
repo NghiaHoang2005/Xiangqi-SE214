@@ -235,6 +235,13 @@ export function MatchPage() {
     [toast, guestId],
   );
 
+  // ConnectionState events missed while offline are not replayed, so a deadline kept from
+  // before could outlive the opponent's return. Cleared on the own loss, not on every
+  // JoinMatch: a resync while still connected (NFR-06) misses no event.
+  useEffect(() => {
+    if (!connected) setReconnectDeadlines({});
+  }, [connected]);
+
   // Subscribed before JoinMatch is sent so no move between the two is lost.
   useEffect(() => {
     if (!sessionReady || !connected) return;
@@ -254,9 +261,6 @@ export function MatchPage() {
   useEffect(() => {
     if (!sessionReady || !connected) return;
     let active = true;
-    // ConnectionState events missed while offline are not replayed, so a deadline kept
-    // from before could outlive the opponent's return.
-    setReconnectDeadlines({});
     withSession(() => getServices().match.joinMatch(matchId))
       .then((snapshot) => {
         if (active) acceptSnapshot(snapshot);
