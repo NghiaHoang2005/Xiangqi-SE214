@@ -5,6 +5,7 @@ import type {
   MatchSnapshot,
   MatchStartedPayload,
   MoveAcceptedPayload,
+  ResignRequest,
   RoomView,
   SubmitMoveRequest,
 } from '@xiangqi/shared';
@@ -37,10 +38,13 @@ export interface RoomService {
 }
 
 export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
+export type ResignInput = Omit<ResignRequest, 'requestId'>;
 
 export interface MatchService {
   joinMatch(matchId: string): Promise<MatchSnapshot>;
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
+  /** UC-10: call only after the player confirmed; resolves with the committed result. */
+  resign(input: ResignInput): Promise<GameEndedPayload>;
   onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
   onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
 }

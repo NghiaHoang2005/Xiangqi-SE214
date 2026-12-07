@@ -220,6 +220,16 @@ move still returns its original Ack, preserving the SubmitMove idempotency contr
 Publication remains best effort without an outbox; retries do not republish after a
 commit-to-emit failure. A subsequent snapshot recovers the stored result.
 
+### Resigning — `Resign`
+
+`ResignRequest`: `requestId?, matchId, version`. Ack: the committed `GameEndedPayload`
+(`endReason: RESIGN`, the opponent wins) (UC-10, FR-16). The web app sends it only after the
+player confirms the Đồng ý/Hủy dialog (SRS 9.2). The server must check that the caller holds a
+seat, finalize through `GameGateway.finalizeMatch` (so a clock that already ran out wins, BR-18)
+and broadcast `GameEnded` once. A match that already ended answers `GAME_FINISHED` (E2); a
+repeated `Resign` from the same seat answers the same `GameEndedPayload` without a second event
+(E3). A non-player gets `ACCESS_DENIED` (E1). Server side: SCRUM-174.
+
 ### Mock backend
 
 `pnpm --filter @xiangqi/web dev:mock` plays both seats in two tabs. To try the rollback UI, run

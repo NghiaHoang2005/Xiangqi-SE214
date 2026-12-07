@@ -29,7 +29,7 @@ import {
   stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
-import { Button, useOptionalToast, type ToastItem } from '../components/ui';
+import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
@@ -93,6 +93,17 @@ function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
   };
 }
 
+function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
+  const code = err instanceof ApiRequestError ? err.error.code : null;
+  return code === ErrorCode.GAME_FINISHED
+    ? { title: 'Không thể đầu hàng', message: 'Ván đấu đã kết thúc trước đó.', variant: 'error' }
+    : {
+        title: 'Chưa gửi được yêu cầu đầu hàng',
+        message: 'Vui lòng kiểm tra kết nối rồi thử lại.',
+        variant: 'error',
+      };
+}
+
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
 
@@ -149,6 +160,8 @@ export function MatchPage() {
   const [pending, setPending] = useState<{ move: LocalMove; version: number } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [confirmResign, setConfirmResign] = useState(false);
+  const [resigning, setResigning] = useState(false);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -282,6 +295,23 @@ export function MatchPage() {
     }
   }
 
+  // UC-10: Resign is sent only from the dialog's confirm button, never from the first click.
+  async function resign() {
+    if (!match) return;
+    setResigning(true);
+    try {
+      acceptGameEnded(
+        await withSession(() => getServices().match.resign({ matchId, version: match.version })),
+      );
+    } catch (err: unknown) {
+      toast?.show(resignFailureToast(err));
+      resync();
+    } finally {
+      setResigning(false);
+      setConfirmResign(false);
+    }
+  }
+
   const handleSquareClick = (sq: Square) => {
     if (!match || !mySide || !canMove) return;
     const move = effectiveSelectedSquare
@@ -358,6 +388,7 @@ export function MatchPage() {
   };
 
   const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+  const canResign = match.status === 'IN_PROGRESS' && mySide !== null;
 
   return (
     <div className="match-page">
@@ -421,12 +452,18 @@ export function MatchPage() {
             {match.ply === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
 
-          {/* Draw offer and resign are later stories; disabled until then. */}
+          {/* Draw offer is a later story; disabled until then. */}
           <div className="match-actions-row">
             <Button variant="secondary" size="md" className="match-action-btn" disabled>
               Cầu hòa
             </Button>
-            <Button variant="danger" size="md" className="match-action-btn" disabled>
+            <Button
+              variant="danger"
+              size="md"
+              className="match-action-btn"
+              disabled={!canResign}
+              onClick={() => setConfirmResign(true)}
+            >
               Đầu hàng
             </Button>
           </div>
@@ -441,13 +478,51 @@ export function MatchPage() {
         <button type="button" className="match-mob-btn" disabled>
           Cầu hòa
         </button>
-        <button type="button" className="match-mob-btn is-danger" disabled>
-          Đầu hàng
+        <button
+          type="button"
+          className="match-mob-btn is-danger"
+          disabled={!canResign}
+          onClick={() => setConfirmResign(true)}
+        >
+          Xin thua
         </button>
         <button type="button" className="match-mob-btn" onClick={flipBoard}>
           Đảo góc nhìn
         </button>
       </div>
+
+      <Dialog
+        open={confirmResign}
+        onClose={() => {
+          if (!resigning) setConfirmResign(false);
+        }}
+        icon="⚠"
+        title="Xác nhận đầu hàng"
+        description="Bạn có chắc chắn muốn đầu hàng? Ván đấu sẽ kết thúc ngay và bạn bị tính là thua. Không thể hoàn tác quyết định này."
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              className="dialog-cancel-btn"
+              data-autofocus
+              disabled={resigning}
+              onClick={() => setConfirmResign(false)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              loading={resigning}
+              disabled={resigning}
+              onClick={() => void resign()}
+            >
+              Đầu hàng
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }

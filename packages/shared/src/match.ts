@@ -30,6 +30,15 @@ export interface SubmitMoveRequest extends RequestEnvelope {
   to: Square;
 }
 
+/**
+ * UC-10: sent only after the player confirms the dialog. The Ack is the committed GameEnded;
+ * a match that already ended answers GAME_FINISHED (E2), a repeated Resign the same result (E3).
+ */
+export interface ResignRequest extends RequestEnvelope {
+  matchId: string;
+  version: number;
+}
+
 // ---- Server → client --------------------------------------------------------------------
 
 export interface MoveAcceptedPayload {

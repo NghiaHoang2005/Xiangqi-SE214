@@ -331,6 +331,30 @@ export function createMockMatchService(opts: {
       });
     },
 
+    async resign({ matchId }) {
+      await delay(opts.latencyMs);
+      const guest = requireGuest();
+      const ended = await withMatches(opts.storage, (matches) => {
+        const { match, side } = seatOf(matches, matchId, guest.guestId);
+        const at = now();
+        // BR-18: a clock that already ran out wins over the resignation.
+        if (finishIfFlagged(match, at)) return { payload: gameEndedOf(match), fresh: true };
+        if (match.status !== 'IN_PROGRESS') {
+          // UC-10 E3: a repeated Resign gets the same result, without another event.
+          const repeated = match.result?.endReason === 'RESIGN' && match.result.winner !== side;
+          return repeated ? { payload: gameEndedOf(match), fresh: false } : null;
+        }
+        const result = { winner: otherSide(side), endReason: 'RESIGN' } as const;
+        finish(match, result, liveClocks(match, at), at);
+        return { payload: gameEndedOf(match), fresh: true };
+      });
+      if (ended?.fresh) opts.bus.publish({ type: 'GameEnded', payload: ended.payload });
+      if (!ended || ended.payload.endReason !== 'RESIGN') {
+        return fail(ErrorCode.GAME_FINISHED, 'Match already finished');
+      }
+      return ended.payload;
+    },
+
     onMoveAccepted: (matchId, listener) =>
       opts.bus.subscribe((event) => {
         if (event.type === 'MoveAccepted' && event.payload.matchId === matchId) {
