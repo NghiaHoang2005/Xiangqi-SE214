@@ -91,3 +91,19 @@ describe('seat disconnect persistence', () => {
     expect(f.query).toHaveBeenCalledTimes(1);
   });
 });
+
+it('JoinRoom preserves started-room reconnect deadlines; waiting-room restoration still works', async () => {
+  const started = fixture();
+  started.seat.connectionState = 'RECONNECTING';
+  const disconnectedAt = new Date(Date.now() - RECONNECT_GRACE_MS - 1);
+  started.seat.disconnectedAt = disconnectedAt;
+  expect(await started.service.join('red', { roomId: 'room' })).toMatchObject({ changed: false });
+  expect(started.seat.disconnectedAt).toBe(disconnectedAt);
+  expect(started.update).not.toHaveBeenCalled();
+  const waiting = fixture('WAITING');
+  waiting.room.expiresAt = new Date(Date.now() + 60000);
+  waiting.seat.connectionState = 'DISCONNECTED';
+  waiting.seat.disconnectedAt = disconnectedAt;
+  await waiting.service.join('red', { roomId: 'room' });
+  expect(waiting.seat).toMatchObject({ connectionState: 'CONNECTED', disconnectedAt: null });
+});

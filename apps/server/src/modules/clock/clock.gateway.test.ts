@@ -30,12 +30,12 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
   });
   const gateway = new GameGateway(
     { require: vi.fn().mockResolvedValue({ guestId: 'red' }) } as unknown as GuestSessionService,
-    { trackMatch: vi.fn().mockResolvedValue(null) } as unknown as RoomService,
+    {} as RoomService,
     {
       endEvents,
       submitMove,
       checkTimeout,
-      getSnapshot,
+      resumeMatch: async () => ({ snapshot: await getSnapshot(), roomId: null }),
       expiredMatchIds: vi.fn().mockResolvedValue(['match-a']),
     } as unknown as MatchService,
     {

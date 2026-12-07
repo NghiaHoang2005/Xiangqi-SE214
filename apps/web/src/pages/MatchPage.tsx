@@ -20,6 +20,7 @@ import {
   XiangqiBoard,
 } from '../components/board';
 import { otherSide, tryLocalMove, type LocalMove } from '../match/clientRules';
+import { useLiveClocks } from '../match/liveClock';
 import {
   applyGameEnded,
   applyMoveAccepted,
@@ -56,6 +57,11 @@ function matchFailure(err: unknown): MatchFailure {
       return { message: 'Không tìm thấy ván đấu.', retryable: false };
     case ErrorCode.ACCESS_DENIED:
       return { message: 'Bạn không phải người chơi của ván đấu này.', retryable: false };
+    case ErrorCode.RECONNECT_DENIED:
+      return {
+        message: 'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+        retryable: false,
+      };
     case 'NETWORK_ERROR':
     case 'TIMEOUT':
       return { message: 'Không kết nối được máy chủ. Vui lòng thử lại.', retryable: true };
@@ -103,6 +109,7 @@ function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
         variant: 'error',
       };
 }
+const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
@@ -257,6 +264,11 @@ export function MatchPage() {
   const canMove =
     match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
+  // The server turn, not the pending move: the mover clock runs until MoveAccepted arrives.
+  const clocks = useLiveClocks(
+    match?.clocks ?? NO_CLOCKS,
+    match?.status === 'IN_PROGRESS' ? match.position.turn : null,
+  );
 
   const legalMoves = useMemo(
     () =>
@@ -369,6 +381,8 @@ export function MatchPage() {
   const shownBoard = pendingMove?.position.board ?? match.position.board;
   const shownLastMove = pendingMove ?? match.lastMove;
 
+  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
     const captured: CapturedPiece[] = missingPieces(shownBoard, otherSide(side)).map((piece) => ({
@@ -381,13 +395,13 @@ export function MatchPage() {
         side={side}
         isSelf={isSelf}
         isCurrentTurn={match.status === 'IN_PROGRESS' && turn === side}
-        clockText={formatClock(match.clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        inCheck={inCheck && match.position.turn === side}
         capturedPieces={captured}
       />
     );
   };
 
-  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
   const canResign = match.status === 'IN_PROGRESS' && mySide !== null;
 
   return (
@@ -492,7 +506,8 @@ export function MatchPage() {
       </div>
 
       <Dialog
-        open={confirmResign}
+        // Closes by itself when the match ends some other way (opponent resigned, flag fell).
+        open={confirmResign && canResign}
         onClose={() => {
           if (!resigning) setConfirmResign(false);
         }}
