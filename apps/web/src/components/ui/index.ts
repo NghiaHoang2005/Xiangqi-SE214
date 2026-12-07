@@ -12,6 +12,8 @@ export { Badge } from './Badge';
 export type { BadgeProps, BadgeVariant } from './Badge';
 
 export { Dialog } from './Dialog';
+export { ErrorNotice } from './ErrorNotice';
+export type { ErrorNoticeProps } from './ErrorNotice';
 export type { DialogProps } from './Dialog';
 
 export { ToastProvider, ToastRegion, useToast, useOptionalToast } from './Toast';

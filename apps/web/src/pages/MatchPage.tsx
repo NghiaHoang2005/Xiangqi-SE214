@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import {
   ErrorCode,
   isMoveRejection,
+  MOVE_REJECTION_CODES,
   squareToIndex,
   type GameEndedPayload,
   type GameMode,
@@ -29,7 +30,8 @@ import {
   stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
-import { Button, useOptionalToast, type ToastItem } from '../components/ui';
+import { Button, ErrorNotice, useOptionalToast, type ToastItem } from '../components/ui';
+import { ERROR_VIEWS, errorCodeOf, errorView, type ErrorView } from '../lib/errorMessages';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
@@ -39,44 +41,33 @@ import { withSession } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
 import { useSessionStore } from '../stores/session';
 
-interface MatchFailure {
-  message: string;
-  retryable: boolean;
-}
+type MatchFailure = ErrorView;
 
 const UNREADABLE_STATE: MatchFailure = {
   message: 'Không đọc được trạng thái ván đấu. Vui lòng thử lại.',
-  retryable: true,
+  action: 'retry',
 };
 
 function matchFailure(err: unknown): MatchFailure {
-  const code = err instanceof ApiRequestError ? err.error.code : null;
-  switch (code) {
-    case ErrorCode.NOT_FOUND:
-      return { message: 'Không tìm thấy ván đấu.', retryable: false };
-    case ErrorCode.ACCESS_DENIED:
-      return { message: 'Bạn không phải người chơi của ván đấu này.', retryable: false };
-    case 'NETWORK_ERROR':
-    case 'TIMEOUT':
-      return { message: 'Không kết nối được máy chủ. Vui lòng thử lại.', retryable: true };
-    default:
-      return { message: 'Không tải được ván đấu. Vui lòng thử lại.', retryable: true };
-  }
+  return errorView(
+    err,
+    { message: 'Không tải được ván đấu. Vui lòng thử lại.', action: 'retry' },
+    {
+      [ErrorCode.NOT_FOUND]: { message: 'Không tìm thấy ván đấu.', action: 'home' },
+      [ErrorCode.ACCESS_DENIED]: {
+        message: 'Bạn không phải người chơi của ván đấu này.',
+        action: 'home',
+      },
+    },
+  );
 }
-
-const MOVE_REJECTED_MESSAGE: Partial<Record<string, string>> = {
-  [ErrorCode.MOVE_ILLEGAL]: 'Nước đi không hợp lệ. Quân cờ đã được đưa về vị trí cũ.',
-  [ErrorCode.NOT_YOUR_TURN]: 'Chưa đến lượt bạn. Quân cờ đã được đưa về vị trí cũ.',
-  [ErrorCode.STALE_STATE]:
-    'Bàn cờ đã thay đổi trước khi nước đi tới máy chủ. Đã cập nhật trạng thái mới nhất.',
-  [ErrorCode.GAME_FINISHED]: 'Ván đấu đã kết thúc.',
-};
 
 const MOVE_NOT_RECORDED = 'Nước đi không được ghi nhận';
 
 function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
-  const code = err instanceof ApiRequestError ? err.error.code : null;
-  const rejected = code && MOVE_REJECTED_MESSAGE[code];
+  const code = errorCodeOf(err);
+  const rejected =
+    code && (MOVE_REJECTION_CODES as readonly string[]).includes(code) && ERROR_VIEWS[code].message;
   if (rejected) return { title: MOVE_NOT_RECORDED, message: rejected, variant: 'error' };
   // The move was sent but not answered, so the server may have committed it.
   if (code === null || code === 'TIMEOUT') {
@@ -310,22 +301,14 @@ export function MatchPage() {
         <h1>Bàn đấu</h1>
         {failure ? (
           <>
-            <p role="alert">{failure.message}</p>
-            <div className="room-join-actions">
-              {failure.retryable && (
-                <Button
-                  onClick={() => {
-                    setFailure(null);
-                    resync();
-                  }}
-                >
-                  Thử lại
-                </Button>
-              )}
-              <Button variant="secondary" onClick={() => navigate(paths.home)}>
-                Về trang chủ
-              </Button>
-            </div>
+            <ErrorNotice
+              error={failure}
+              onAction={(action) => {
+                if (action !== 'retry') return navigate(paths.home);
+                setFailure(null);
+                resync();
+              }}
+            />
           </>
         ) : (
           <p className="muted">
