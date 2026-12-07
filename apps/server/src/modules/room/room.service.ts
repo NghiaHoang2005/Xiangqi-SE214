@@ -6,6 +6,8 @@ import {
   JOIN_CODE_ALPHABET,
   JOIN_CODE_LENGTH,
   ROOM_IDLE_TTL_MS,
+  RECONNECT_GRACE_MS,
+  type ConnectionStatePayload,
   SIDES,
   SIDE_PREFERENCES,
   TIME_CONTROL_PRESETS,
@@ -24,7 +26,10 @@ import { PrismaService } from '../../database/prisma.service';
 
 const roomRelations = {
   seats: { include: { guest: { select: { nickname: true } } } },
-  matches: { select: { matchId: true }, take: 1 },
+  matches: {
+    select: { matchId: true, status: true, redGuestId: true, blackGuestId: true },
+    take: 1,
+  },
 } satisfies Prisma.RoomInclude;
 
 type StoredRoom = Prisma.RoomGetPayload<{ include: typeof roomRelations }>;
@@ -214,11 +219,23 @@ export class RoomService {
     }
   }
 
+  async matchIdForRoom(roomId: string): Promise<string | null> {
+    const match = await this.db.match.findFirst({ where: { roomId }, select: { matchId: true } });
+    return match?.matchId ?? null;
+  }
+
+  async trackMatch(guestId: string, matchId: string): Promise<string | null> {
+    const match = await this.db.match.findUnique({ where: { matchId } });
+    if (!match?.roomId || (match.redGuestId !== guestId && match.blackGuestId !== guestId))
+      return null;
+    return match.roomId;
+  }
+
   async disconnect(
     roomId: string,
     guestId: string,
     hasConnectedSocket: () => boolean,
-  ): Promise<RoomView | null> {
+  ): Promise<(RoomView & { connectionChange?: ConnectionStatePayload }) | null> {
     return this.db.$transaction(async (tx) => {
       const room = await this.lockRoom(tx, { roomId });
       const seat = room?.seats.find((entry) => entry.guestId === guestId);
@@ -231,6 +248,20 @@ export class RoomService {
       ) {
         return null;
       }
+      const match = room.matches[0];
+      if (room.status === 'STARTED') {
+        if (!match) return null;
+        const [locked] = await tx.$queryRaw<Array<{ status: string }>>`
+          SELECT status FROM match WHERE match_id = ${match.matchId}::uuid FOR UPDATE
+        `;
+        if (
+          locked?.status !== 'IN_PROGRESS' ||
+          (seat.side === 'RED' ? match.redGuestId : match.blackGuestId) !== guestId ||
+          hasConnectedSocket()
+        )
+          return null;
+      }
+      const disconnectedAt = seat.disconnectedAt ?? new Date();
       const connectionState = room.status === 'STARTED' ? 'RECONNECTING' : 'DISCONNECTED';
       const updated = await tx.room.update({
         where: { roomId },
@@ -238,13 +269,28 @@ export class RoomService {
           seats: {
             update: {
               where: { roomId_side: { roomId, side: seat.side } },
-              data: { connectionState, disconnectedAt: new Date() },
+              data: { connectionState, disconnectedAt },
             },
           },
         },
         include: roomRelations,
       });
-      return toRoomView(updated, guestId);
+      return {
+        ...toRoomView(updated, guestId),
+        ...(room.status === 'STARTED' && match
+          ? {
+              connectionChange: {
+                matchId: match.matchId,
+                side: seat.side,
+                connectionState: 'RECONNECTING' as const,
+                disconnectedAt: disconnectedAt.toISOString(),
+                policyDeadline: new Date(
+                  disconnectedAt.getTime() + RECONNECT_GRACE_MS,
+                ).toISOString(),
+              },
+            }
+          : {}),
+      };
     });
   }
 

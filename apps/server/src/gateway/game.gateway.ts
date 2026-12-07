@@ -59,6 +59,8 @@ export class GameGateway
   private readonly logger = new Logger(GameGateway.name);
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
+  private readonly presenceOperations = new Map<string, Promise<unknown>>();
+  private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
   private readonly publishEnded = (payload: GameEndedPayload): void => {
     try {
@@ -115,6 +117,7 @@ export class GameGateway
 
   async onModuleDestroy(): Promise<void> {
     await this.clockScheduler.onModuleDestroy();
+    await Promise.allSettled(this.presenceOperations.values());
     await Promise.allSettled(this.matchOperations.values());
     this.matches.endEvents.off('ended', this.publishEnded);
     clearInterval(this.expiryTimer);
@@ -125,20 +128,44 @@ export class GameGateway
     this.logger.log(`socket connected id=${client.id}`);
     const guestId = client.data.guestId as string | undefined;
     if (guestId) {
+      this.addGuestSocket(guestId, client);
       client.on('disconnecting', () => {
-        for (const name of client.rooms) {
-          if (!name.startsWith('room:')) continue;
-          const roomId = name.slice('room:'.length);
-          setImmediate(() => {
-            void this.rooms
-              .disconnect(roomId, guestId, () => this.hasRoomSocket(name, guestId))
-              .then((room) => {
-                if (room) this.queueRoomEvents(room);
-              })
-              .catch(() => this.logger.warn(`Room disconnect update failed roomId=${roomId}`));
-          });
-        }
+        this.removeGuestSocket(guestId, client);
+        const names = new Set(client.rooms);
+        setImmediate(() => {
+          void this.inPresenceOrder(guestId, async () => {
+            for (const roomId of client.data.presenceRooms ?? []) names.add(socketRoomName(roomId));
+            for (const name of names) {
+              if (!name.startsWith('room:')) continue;
+              const roomId = name.slice('room:'.length);
+              const matchId = await this.rooms.matchIdForRoom(roomId);
+              const update = () => this.markSeatDisconnected(roomId, guestId);
+              // Waiting rooms have no match, so they skip the per-match queue entirely.
+              await (matchId ? this.inMatchOrder(matchId, update) : update());
+            }
+          }).catch(() => this.logger.warn('Seat disconnect update failed'));
+        });
       });
+    }
+  }
+
+  private async markSeatDisconnected(roomId: string, guestId: string): Promise<void> {
+    const room = await this.rooms.disconnect(roomId, guestId, () =>
+      this.hasRoomSocket(roomId, guestId),
+    );
+    if (!room) return;
+    const { connectionChange, ...view } = room;
+    this.queueRoomEvents(view);
+    if (!connectionChange) return;
+    const roomName = socketRoomName(roomId);
+    const matchRoom = `match:${connectionChange.matchId}`;
+    for (const seat of view.seats) {
+      if (seat.guestId === guestId) continue;
+      for (const socket of this.connectedSockets(seat.guestId)) {
+        if (socket.rooms.has(roomName) || socket.rooms.has(matchRoom)) {
+          socket.emit(ServerEvent.ConnectionState, connectionChange);
+        }
+      }
     }
   }
 
@@ -157,10 +184,13 @@ export class GameGateway
     @MessageBody() payload: CreateRoomRequest | undefined,
   ): Promise<Ack<RoomView>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      const room = await this.rooms.create(guest.guestId, payload);
-      await client.join(socketRoomName(room.roomId));
-      return room;
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        const room = await this.rooms.create(guest.guestId, payload);
+        await client.join(socketRoomName(room.roomId));
+        this.trackRoom(client, room.roomId);
+        return room;
+      });
     });
   }
 
@@ -183,11 +213,14 @@ export class GameGateway
     @MessageBody() payload: JoinRoomRequest | undefined,
   ): Promise<Ack<RoomView>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
-      await client.join(socketRoomName(room.roomId));
-      if (changed) this.queueRoomEvents(room, started);
-      return room;
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
+        await client.join(socketRoomName(room.roomId));
+        this.trackRoom(client, room.roomId);
+        if (changed) this.queueRoomEvents(room, started);
+        return room;
+      });
     });
   }
 
@@ -197,11 +230,15 @@ export class GameGateway
     @MessageBody() payload: JoinMatchRequest | undefined,
   ): Promise<Ack<MatchSnapshot>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      return this.inMatchOrder(payload?.matchId, async () => {
-        const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
-        await client.join(`match:${snapshot.matchId}`);
-        return snapshot;
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        return this.inMatchOrder(payload?.matchId, async () => {
+          const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
+          await client.join(`match:${snapshot.matchId}`);
+          const roomId = await this.rooms.trackMatch(guest.guestId, snapshot.matchId);
+          if (roomId) this.trackRoom(client, roomId);
+          return snapshot;
+        });
       });
     });
   }
@@ -249,6 +286,23 @@ export class GameGateway
     return this.inMatchOrder(matchId, () => this.matches.finalizeMatch(matchId, end));
   }
 
+  private trackRoom(client: Socket, roomId: string): void {
+    const rooms: Set<string> = (client.data.presenceRooms ??= new Set<string>());
+    rooms.add(roomId);
+  }
+
+  private async inPresenceOrder<T>(guestId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.presenceOperations.get(guestId) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(work);
+    this.presenceOperations.set(guestId, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.presenceOperations.get(guestId) === operation)
+        this.presenceOperations.delete(guestId);
+    }
+  }
+
   private async inMatchOrder<T>(matchId: unknown, work: () => Promise<T>): Promise<T> {
     // Keep commit and publication together; row locks alone do not order post-commit emits.
     // The application runs one gateway process. Multiple replicas need a shared publisher.
@@ -291,12 +345,27 @@ export class GameGateway
     });
   }
 
-  private hasRoomSocket(name: string, guestId: string): boolean {
-    const namespace = this.server.sockets;
-    for (const socketId of namespace.adapter.rooms.get(name) ?? []) {
-      if (namespace.sockets.get(socketId)?.data.guestId === guestId) return true;
-    }
-    return false;
+  private addGuestSocket(guestId: string, socket: Socket): void {
+    const sockets = this.guestSockets.get(guestId) ?? new Set<Socket>();
+    sockets.add(socket);
+    this.guestSockets.set(guestId, sockets);
+  }
+
+  private removeGuestSocket(guestId: string, socket: Socket): void {
+    const sockets = this.guestSockets.get(guestId);
+    sockets?.delete(socket);
+    if (sockets?.size === 0) this.guestSockets.delete(guestId);
+  }
+
+  private connectedSockets(guestId: string): Socket[] {
+    return [...(this.guestSockets.get(guestId) ?? [])].filter((socket) => socket.connected);
+  }
+
+  private hasRoomSocket(roomId: string, guestId: string): boolean {
+    const name = socketRoomName(roomId);
+    return this.connectedSockets(guestId).some(
+      (socket) => socket.rooms.has(name) || socket.data.presenceRooms?.has(roomId),
+    );
   }
 
   private async expireRooms(): Promise<void> {
