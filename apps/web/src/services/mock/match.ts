@@ -14,6 +14,7 @@ import {
   isOnBoard,
   MOVE_REJECTION_CODES,
   type CheckState,
+  type DrawOfferPayload,
   type ClockState,
   type GameEndedPayload,
   type LastMove,
@@ -51,6 +52,8 @@ export interface StoredMatch extends Omit<MatchStartedPayload, 'roomId' | 'clock
   endedAt: number | null;
   /** Acks by moveId, so a resent move gets its first answer back (UC-06 E3). */
   moves: Record<string, MoveAcceptedPayload>;
+  /** The open draw offer (UC-09); optional so matches stored before it still load. */
+  drawOffer?: DrawOfferPayload | null;
 }
 
 type MatchTable = Record<string, StoredMatch>;
@@ -121,6 +124,7 @@ function finish(match: StoredMatch, result: MatchResult, clocks: ClockState, at:
   match.clocks = clocks;
   match.endedAt = at;
   match.version += 1;
+  match.drawOffer = null;
 }
 
 /** BR-14: the side whose clock reached 0 loses. Checked lazily, the mock has no scheduler. */
@@ -149,6 +153,7 @@ function snapshotOf(match: StoredMatch, at: number): MatchSnapshot {
     clocks: liveClocks(match, at),
     serverTime: new Date(at).toISOString(),
     result: match.result && { ...match.result },
+    drawOffer: match.drawOffer ? { ...match.drawOffer } : null,
   };
 }
 
@@ -168,6 +173,8 @@ type Decision =
       ack: MoveAcceptedPayload;
       replayed: boolean;
       ended: GameEndedPayload | null;
+      /** An open draw offer that this move made void (FR-17, UC-09 A2). */
+      expiredOffer?: DrawOfferPayload;
     }
   | {
       kind: 'rejected';
@@ -284,6 +291,10 @@ export function createMockMatchService(opts: {
       committedAt: new Date(at).toISOString(),
     };
     match.moves[input.moveId] = ack;
+    const expiredOffer = match.drawOffer
+      ? { ...match.drawOffer, status: 'EXPIRED' as const, version: match.version }
+      : undefined;
+    match.drawOffer = null;
 
     let ended: GameEndedPayload | null = null;
     // BR-12, BR-13: checkmate and stalemate both lose for the side that cannot move.
@@ -291,7 +302,7 @@ export function createMockMatchService(opts: {
       finish(match, { winner: side, endReason: checkState }, clocks, at);
       ended = gameEndedOf(match);
     }
-    return { kind: 'accepted', ack, replayed: false, ended };
+    return { kind: 'accepted', ack, replayed: false, ended, expiredOffer };
   }
 
   return {
@@ -322,6 +333,9 @@ export function createMockMatchService(opts: {
 
       if (decision.kind === 'accepted' && !decision.replayed) {
         opts.bus.publish({ type: 'MoveAccepted', payload: decision.ack });
+        if (decision.expiredOffer) {
+          opts.bus.publish({ type: 'DrawOffer', payload: decision.expiredOffer });
+        }
       }
       if (decision.ended) opts.bus.publish({ type: 'GameEnded', payload: decision.ended });
       if (decision.kind === 'accepted') return decision.ack;
@@ -330,6 +344,62 @@ export function createMockMatchService(opts: {
         snapshot: decision.snapshot,
       });
     },
+
+    async offerDraw(matchId, version) {
+      await delay(opts.latencyMs);
+      const guest = requireGuest();
+      const offer = await withMatches(opts.storage, (matches) => {
+        const { match, side } = seatOf(matches, matchId, guest.guestId);
+        finishIfFlagged(match, now());
+        if (match.status !== 'IN_PROGRESS') fail(ErrorCode.GAME_FINISHED, 'Match finished');
+        if (match.drawOffer) fail(ErrorCode.DRAW_OFFER_PENDING, 'An offer is already open');
+        const open: DrawOfferPayload = {
+          matchId,
+          offerId: crypto.randomUUID(),
+          offeredBy: side,
+          status: 'OPEN',
+          version: Math.max(version, match.version),
+        };
+        match.drawOffer = open;
+        return open;
+      });
+      opts.bus.publish({ type: 'DrawOffer', payload: offer });
+      return offer;
+    },
+
+    async answerDraw(matchId, offerId, action) {
+      await delay(opts.latencyMs);
+      const guest = requireGuest();
+      const { offer, ended } = await withMatches(opts.storage, (matches) => {
+        const { match, side } = seatOf(matches, matchId, guest.guestId);
+        const at = now();
+        finishIfFlagged(match, at);
+        if (match.status !== 'IN_PROGRESS') fail(ErrorCode.GAME_FINISHED, 'Match finished');
+        const open = match.drawOffer;
+        if (!open || open.offerId !== offerId) fail(ErrorCode.NOT_FOUND, 'Offer no longer open');
+        if (open.offeredBy === side) fail(ErrorCode.ACCESS_DENIED, 'Cannot answer own offer');
+        match.drawOffer = null;
+        if (action === 'DECLINE') {
+          return { offer: { ...open, status: 'DECLINED' as const }, ended: null };
+        }
+        // BR-15: a draw only when the opponent accepts an offer that is still open.
+        finish(match, { winner: null, endReason: 'DRAW_AGREEMENT' }, liveClocks(match, at), at);
+        return {
+          offer: { ...open, status: 'ACCEPTED' as const, version: match.version },
+          ended: gameEndedOf(match),
+        };
+      });
+      opts.bus.publish({ type: 'DrawOffer', payload: offer });
+      if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
+      return offer;
+    },
+
+    onDrawOffer: (matchId, listener) =>
+      opts.bus.subscribe((event) => {
+        if (event.type === 'DrawOffer' && event.payload.matchId === matchId) {
+          listener(event.payload);
+        }
+      }),
 
     onMoveAccepted: (matchId, listener) =>
       opts.bus.subscribe((event) => {

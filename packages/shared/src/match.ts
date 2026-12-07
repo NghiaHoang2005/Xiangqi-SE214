@@ -30,6 +30,34 @@ export interface SubmitMoveRequest extends RequestEnvelope {
   to: Square;
 }
 
+/** UC-09 (PVP only): open a draw offer. The Ack is the open offer. */
+export interface DrawOfferRequest extends RequestEnvelope {
+  matchId: string;
+  version: number;
+}
+
+export const DRAW_ANSWERS = ['ACCEPT', 'DECLINE'] as const;
+export type DrawAnswer = (typeof DRAW_ANSWERS)[number];
+
+/** UC-09: the opponent answers an open offer. ACCEPT finishes the match as DRAW_AGREEMENT. */
+export interface DrawResponseRequest extends RequestEnvelope {
+  matchId: string;
+  offerId: string;
+  action: DrawAnswer;
+}
+
+/**
+ * Sent to both seats as `DrawOffer` whenever an offer opens or closes, and returned as the Ack
+ * of DrawOffer and DrawResponse. EXPIRED: a move was committed while it was open (FR-17, A2).
+ */
+export interface DrawOfferPayload {
+  matchId: string;
+  offerId: string;
+  offeredBy: Side;
+  status: 'OPEN' | 'ACCEPTED' | 'DECLINED' | 'EXPIRED';
+  version: number;
+}
+
 // ---- Server → client --------------------------------------------------------------------
 
 export interface MoveAcceptedPayload {
@@ -71,6 +99,8 @@ export interface MatchSnapshot {
   serverTime: string;
   /** Null while the match is in progress; winner is null on a draw. */
   result: MatchResult | null;
+  /** The open draw offer, so a reload still shows it (UC-09). Absent or null when none. */
+  drawOffer?: DrawOfferPayload | null;
 }
 
 export interface MatchResult {

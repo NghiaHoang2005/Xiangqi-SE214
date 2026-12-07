@@ -436,15 +436,62 @@ describe('MatchPage', () => {
     expect(screen.getByRole('img', { name: 'Đang kết nối lại' })).toBeTruthy();
   });
 
-  it('disables draw and resign until those features exist', async () => {
+  it('keeps resign disabled until that story exists', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);
 
-    for (const name of ['Cầu hòa', 'Đầu hàng']) {
-      for (const button of screen.getAllByRole('button', { name })) {
-        expect((button as HTMLButtonElement).disabled).toBe(true);
-      }
+    for (const button of screen.getAllByRole('button', { name: 'Đầu hàng' })) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
     }
+  });
+
+  it('sends a draw offer and waits for the answer (US-27)', async () => {
+    const { red, matchId } = await startMatch();
+    const offerDraw = vi.spyOn(red.match, 'offerDraw');
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!);
+    await screen.findByText('Đã gửi lời mời hòa');
+    expect(offerDraw).toHaveBeenCalledTimes(1);
+    // One open offer at a time (UC-09 E1).
+    for (const button of screen.getAllByRole('button', { name: 'Đã mời hòa' })) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it('shows the opponent offer and ends the match as a draw on Đồng ý hòa', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(black, matchId);
+
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    const dialog = await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đồng ý hòa' }));
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((await red.match.joinMatch(matchId)).result).toEqual({
+      winner: null,
+      endReason: 'DRAW_AGREEMENT',
+    });
+  });
+
+  it('tells the offering player when the opponent declines', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!);
+    await screen.findByText('Đã gửi lời mời hòa');
+    const offer = (await red.match.joinMatch(matchId)).drawOffer!;
+    await act(async () => {
+      await black.match.answerDraw(matchId, offer.offerId, 'DECLINE');
+    });
+
+    await screen.findByText('Đối thủ đã từ chối lời mời hòa');
+    expect(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!.hasAttribute('disabled')).toBe(
+      false,
+    );
   });
 
   it('scales the board SVG instead of overflowing on narrow screens (NFR-04)', async () => {

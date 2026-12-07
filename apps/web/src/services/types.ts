@@ -1,4 +1,6 @@
 import type {
+  DrawAnswer,
+  DrawOfferPayload,
   CreateRoomRequest,
   GameEndedPayload,
   GuestSessionView,
@@ -41,6 +43,10 @@ export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
 export interface MatchService {
   joinMatch(matchId: string): Promise<MatchSnapshot>;
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
+  /** UC-09: PVP only; resolves with the open offer. */
+  offerDraw(matchId: string, version: number): Promise<DrawOfferPayload>;
+  answerDraw(matchId: string, offerId: string, action: DrawAnswer): Promise<DrawOfferPayload>;
+  onDrawOffer(matchId: string, listener: (offer: DrawOfferPayload) => void): () => void;
   onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
   onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
 }

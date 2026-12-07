@@ -82,6 +82,11 @@ const room: RoomService = {
 const match: MatchService = {
   joinMatch: (matchId) => request(ClientEvent.JoinMatch, { matchId }),
   submitMove: (input) => request(ClientEvent.SubmitMove, input),
+  offerDraw: (matchId, version) => request(ClientEvent.DrawOffer, { matchId, version }),
+  answerDraw: (matchId, offerId, action) =>
+    request(ClientEvent.DrawResponse, { matchId, offerId, action }),
+  onDrawOffer: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.DrawOffer, matchId, listener),
   onMoveAccepted: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.MoveAccepted, matchId, listener),
   onGameEnded: (matchId, listener) =>
