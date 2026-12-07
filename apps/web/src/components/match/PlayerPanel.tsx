@@ -1,5 +1,6 @@
 import type { ConnectionState, Side } from '@xiangqi/shared';
 import { Badge } from '../ui';
+import hourglassIcon from './hourglass.svg';
 
 export interface CapturedPiece {
   label: string;
@@ -15,6 +16,8 @@ export interface PlayerPanelProps {
   connectionState?: ConnectionState;
   clockText: string;
   isLowTime?: boolean;
+  /** This side is to move and in check: shown as text, not colour only (NFR-16). */
+  inCheck?: boolean;
   capturedPieces?: CapturedPiece[];
   statsText?: string;
 }
@@ -43,6 +46,7 @@ export function PlayerPanel({
   connectionState = 'CONNECTED',
   clockText,
   isLowTime = false,
+  inCheck = false,
   capturedPieces = [],
   statsText,
 }: PlayerPanelProps) {
@@ -76,6 +80,12 @@ export function PlayerPanel({
                 className="player-turn-badge player-turn-desktop"
               >
                 {isSelf ? 'Lượt của bạn' : 'Lượt đối thủ'}
+              </Badge>
+            )}
+
+            {inCheck && (
+              <Badge variant="danger" icon="!" className="player-check-badge">
+                Chiếu!
               </Badge>
             )}
 
@@ -141,9 +151,23 @@ export function PlayerPanel({
         className={`player-clock ${isCurrentTurn ? 'is-running' : ''} ${isLowTime ? 'is-low' : ''}`}
         aria-label={`Đồng hồ ${name}: ${clockText}`}
       >
-        <span className="player-clock-icon" aria-hidden="true">
-          {isCurrentTurn ? '●' : '◷'}
-        </span>
+        {isCurrentTurn ? (
+          <span className="player-clock-dot" aria-hidden="true" />
+        ) : (
+          <>
+            {/* Desktop uses the hourglass, mobile the round clock glyph (Figma 04. Match). */}
+            <img
+              className="player-clock-hourglass"
+              src={hourglassIcon}
+              alt=""
+              width={12}
+              height={15}
+            />
+            <span className="player-clock-icon" aria-hidden="true">
+              ◷
+            </span>
+          </>
+        )}
         <span className="player-clock-time">{clockText}</span>
       </div>
     </section>

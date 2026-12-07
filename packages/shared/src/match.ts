@@ -20,6 +20,13 @@ export interface LastMove {
 
 export interface JoinMatchRequest extends RequestEnvelope {
   matchId: string;
+  /** Last committed move held locally; omitted by legacy clients (full history). */
+  afterPly?: number;
+}
+
+/** Additive snapshot response: existing callers can keep reading snapshot fields. */
+export interface JoinMatchResult extends MatchSnapshot {
+  history: MoveAcceptedPayload[];
 }
 
 export interface SubmitMoveRequest extends RequestEnvelope {
@@ -157,11 +164,19 @@ export function isMoveRejection(
   );
 }
 
-/** A seat lost its last socket; deadline is informational and does not end the match. */
-export interface ConnectionStatePayload {
-  matchId: string;
-  side: Side;
-  connectionState: 'RECONNECTING';
-  disconnectedAt: string;
-  policyDeadline: string;
-}
+/** Last-socket loss or successful resume; the deadline does not itself finalize a match. */
+export type ConnectionStatePayload =
+  | {
+      matchId: string;
+      side: Side;
+      connectionState: 'RECONNECTING';
+      disconnectedAt: string;
+      policyDeadline: string;
+    }
+  | {
+      matchId: string;
+      side: Side;
+      connectionState: 'CONNECTED';
+      disconnectedAt: null;
+      policyDeadline: null;
+    };

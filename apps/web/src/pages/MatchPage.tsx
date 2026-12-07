@@ -22,6 +22,7 @@ import {
   XiangqiBoard,
 } from '../components/board';
 import { otherSide, tryLocalMove, type LocalMove } from '../match/clientRules';
+import { useLiveClocks } from '../match/liveClock';
 import {
   applyGameEnded,
   applyMoveAccepted,
@@ -58,6 +59,11 @@ function matchFailure(err: unknown): MatchFailure {
       return { message: 'Không tìm thấy ván đấu.', retryable: false };
     case ErrorCode.ACCESS_DENIED:
       return { message: 'Bạn không phải người chơi của ván đấu này.', retryable: false };
+    case ErrorCode.RECONNECT_DENIED:
+      return {
+        message: 'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+        retryable: false,
+      };
     case 'NETWORK_ERROR':
     case 'TIMEOUT':
       return { message: 'Không kết nối được máy chủ. Vui lòng thử lại.', retryable: true };
@@ -118,6 +124,7 @@ function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
         variant: 'error',
       };
 }
+const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
@@ -304,6 +311,11 @@ export function MatchPage() {
   const canMove =
     match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
+  // The server turn, not the pending move: the mover clock runs until MoveAccepted arrives.
+  const clocks = useLiveClocks(
+    match?.clocks ?? NO_CLOCKS,
+    match?.status === 'IN_PROGRESS' ? match.position.turn : null,
+  );
 
   const legalMoves = useMemo(
     () =>
@@ -347,7 +359,11 @@ export function MatchPage() {
     if (!match) return;
     setDrawBusy(true);
     try {
-      setDrawOffer(await withSession(() => getServices().match.offerDraw(matchId, match.version)));
+      const offer = await withSession(() => getServices().match.offerDraw(matchId, match.version));
+      // A move committed before this Ack arrived already voided the offer (FR-17): keep it closed.
+      if (offer.version >= (matchRef.current?.version ?? 0)) {
+        setDrawOffer((open) => open ?? offer);
+      }
       toast?.show({
         title: 'Đã gửi lời mời hòa',
         message: 'Chờ đối thủ trả lời. Lời mời hết hiệu lực khi có nước đi mới.',
@@ -450,6 +466,8 @@ export function MatchPage() {
   const shownBoard = pendingMove?.position.board ?? match.position.board;
   const shownLastMove = pendingMove ?? match.lastMove;
 
+  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
     const captured: CapturedPiece[] = missingPieces(shownBoard, otherSide(side)).map((piece) => ({
@@ -462,13 +480,13 @@ export function MatchPage() {
         side={side}
         isSelf={isSelf}
         isCurrentTurn={match.status === 'IN_PROGRESS' && turn === side}
-        clockText={formatClock(match.clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
+        inCheck={inCheck && match.position.turn === side}
         capturedPieces={captured}
       />
     );
   };
 
-  const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
   const live = match.status === 'IN_PROGRESS';
   // UC-09 E2 / BR-23: no draw offers against the computer; one open offer at a time (E1).
   const canOfferDraw = live && mySide !== null && match.mode !== 'PVE' && !drawOffer && !drawBusy;
@@ -592,10 +610,10 @@ export function MatchPage() {
       </div>
 
       <Dialog
-        open={incomingOffer !== null}
-        onClose={() => {
-          if (incomingOffer && !drawBusy) void answerDraw(incomingOffer.offerId, 'DECLINE');
-        }}
+        // Not over the resign dialog; a stray tap outside or Esc must not decline (only the buttons).
+        open={incomingOffer !== null && !confirmResign}
+        dismissible={false}
+        onClose={() => {}}
         icon="½"
         title="Đối thủ đề nghị hòa"
         description="Nếu bạn đồng ý, ván đấu kết thúc với kết quả hòa. Từ chối thì ván đấu tiếp tục."
@@ -627,7 +645,8 @@ export function MatchPage() {
       />
 
       <Dialog
-        open={confirmResign}
+        // Closes by itself when the match ends some other way (opponent resigned, flag fell).
+        open={confirmResign && canResign}
         onClose={() => {
           if (!resigning) setConfirmResign(false);
         }}

@@ -9,6 +9,8 @@ import {
   type ClockState,
   type GameEndedPayload,
   type MatchSnapshot,
+  type JoinMatchResult,
+  type RoomView,
   type MoveAcceptedPayload,
   type SubmitMoveRequest,
 } from '@xiangqi/shared';
@@ -22,6 +24,7 @@ import { PrismaService } from '../database/prisma.service';
 import { MatchRepository } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { ClockService } from '../modules/clock/clock.service';
+import { RoomService } from '../modules/room/room.service';
 import { TEST_DATABASE_URL, hasTestDb, resetTestDatabase } from '../test/test-db';
 
 describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
@@ -86,6 +89,72 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
   async function barrier(socket: Socket) {
     await ack(socket, SystemEvent.Ping, {});
   }
+
+  it('returns a full 300-ply resume over Socket.IO within 2 seconds at p95', async () => {
+    const red = await guest();
+    const black = await guest();
+    const rooms = app.get(RoomService);
+    const room = await rooms.create(red.guestId, {
+      timeControl: { initialMinutes: 15, incrementSeconds: 0 },
+      preferredSide: 'RED',
+    });
+    const joined = await rooms.join(black.guestId, { roomId: room.roomId });
+    const matchId = joined.started!.matchId;
+    // Reversible legal horse moves seed all 300 rows through the real commit path.
+    const cycle = [
+      [
+        { file: 1, rank: 0 },
+        { file: 2, rank: 2 },
+      ],
+      [
+        { file: 1, rank: 9 },
+        { file: 2, rank: 7 },
+      ],
+      [
+        { file: 2, rank: 2 },
+        { file: 1, rank: 0 },
+      ],
+      [
+        { file: 2, rank: 7 },
+        { file: 1, rank: 9 },
+      ],
+    ];
+    for (let version = 0; version < 300; version++) {
+      const [from, to] = cycle[version % cycle.length];
+      await app.get(MatchService).submitMove(version % 2 ? black.guestId : red.guestId, {
+        matchId,
+        moveId: randomUUID(),
+        version,
+        from,
+        to,
+      });
+    }
+    const durations: number[] = [];
+    for (let sample = 0; sample < 110; sample++) {
+      await db.roomSeat.update({
+        where: { roomId_side: { roomId: room.roomId, side: 'RED' } },
+        data: { connectionState: 'RECONNECTING', disconnectedAt: new Date() },
+      });
+      const started = performance.now();
+      const response: Ack<JoinMatchResult> = await red.socket
+        .timeout(5000)
+        .emitWithAck(ClientEvent.JoinMatch, { matchId, afterPly: 0 });
+      const elapsed = performance.now() - started;
+      if (!response.ok) throw new Error(`Resume failed: ${response.error.code}`);
+      expect(response.data.history.map((m) => m.ply)).toEqual(
+        Array.from({ length: 300 }, (_, i) => i + 1),
+      );
+      expect(response.data.history.at(-1)!.fen).toBe(response.data.fen);
+      expect(response.data).toMatchObject({ ply: 300, version: 300, status: 'IN_PROGRESS' });
+      if (sample >= 10) durations.push(elapsed);
+    }
+    durations.sort((a, b) => a - b);
+    const p95 = durations[Math.ceil(durations.length * 0.95) - 1];
+    console.info(
+      `SCRUM-180 resume benchmark: warmup=10 samples=100 ply=300 afterPly=0 p50=${durations[49].toFixed(2)}ms p95=${p95.toFixed(2)}ms max=${durations.at(-1)!.toFixed(2)}ms`,
+    );
+    expect(p95).toBeLessThanOrEqual(2000);
+  }, 60000);
 
   it('publishes one committed GameEnded to both seats without client moves and keeps finished snapshots frozen', async () => {
     const game = await match();
@@ -545,7 +614,57 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     });
   });
 
-  it('denies missing or expired credentials and malformed or unknown match IDs', async () => {
+  it('resumes a room seat using the cookie, preserves JoinRoom deadlines and publishes CONNECTED once', async () => {
+    const red = await guest();
+    const black = await guest();
+    const created = await ack<RoomView>(red.socket, ClientEvent.CreateRoom, {
+      timeControl: { initialMinutes: 15, incrementSeconds: 0 },
+      preferredSide: 'RED',
+    });
+    if (!created.ok) throw new Error('Expected room');
+    const joined = await ack<RoomView>(black.socket, ClientEvent.JoinRoom, {
+      roomId: created.data.roomId,
+    });
+    if (!joined.ok) throw new Error('Expected started room');
+    const { roomId, matchId } = joined.data;
+    const disconnectedAt = new Date(Date.now() - 1000);
+    await db.roomSeat.update({
+      where: { roomId_side: { roomId, side: 'RED' } },
+      data: { connectionState: 'RECONNECTING', disconnectedAt },
+    });
+    await ack(red.socket, ClientEvent.JoinRoom, { roomId });
+    expect(
+      await db.roomSeat.findUniqueOrThrow({ where: { roomId_side: { roomId, side: 'RED' } } }),
+    ).toMatchObject({ connectionState: 'RECONNECTING', disconnectedAt });
+    const events: unknown[] = [];
+    black.socket.on(ServerEvent.ConnectionState, (payload) => events.push(payload));
+    const resumed = await ack<JoinMatchResult>(red.socket, ClientEvent.JoinMatch, {
+      matchId,
+      afterPly: 0,
+      guestId: black.guestId,
+      side: 'BLACK',
+    });
+    expect(resumed).toMatchObject({ ok: true, data: { history: [], ply: 0, version: 0 } });
+    expect(
+      await db.roomSeat.findUniqueOrThrow({ where: { roomId_side: { roomId, side: 'RED' } } }),
+    ).toMatchObject({ connectionState: 'CONNECTED', disconnectedAt: null });
+    await vi.waitFor(() =>
+      expect(events).toEqual([
+        {
+          matchId,
+          side: 'RED',
+          connectionState: 'CONNECTED',
+          disconnectedAt: null,
+          policyDeadline: null,
+        },
+      ]),
+    );
+    await ack(red.socket, ClientEvent.JoinMatch, { matchId });
+    await barrier(black.socket);
+    expect(events).toHaveLength(1);
+  });
+
+  it('keeps NOT_FOUND and ACCESS_DENIED for bad match IDs and credentials', async () => {
     const a = await match();
     for (const matchId of ['invalid', randomUUID()])
       expect(await ack(a.red.socket, ClientEvent.JoinMatch, { matchId })).toMatchObject({
@@ -563,6 +682,15 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
     sockets.push(anonymous);
     expect(
       await ack(anonymous, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
+    ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
+    const invalidToken = io(baseUrl, {
+      transports: ['websocket'],
+      reconnection: false,
+      extraHeaders: { cookie: `xq_rt=${'x'.repeat(43)}` },
+    });
+    sockets.push(invalidToken);
+    expect(
+      await ack(invalidToken, ClientEvent.JoinMatch, { matchId: a.stored.matchId }),
     ).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
   });
 });

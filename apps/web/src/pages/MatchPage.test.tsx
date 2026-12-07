@@ -427,6 +427,20 @@ describe('MatchPage', () => {
     expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
   });
 
+  it('explains an expired reconnect window without offering a retry', async () => {
+    const { red, matchId } = await startMatch();
+    vi.spyOn(red.match, 'joinMatch').mockRejectedValue(
+      new ApiRequestError({ code: 'RECONNECT_DENIED', message: 'Reconnect window expired' }),
+    );
+    await actAs(red);
+    renderMatch(matchId);
+
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Đã quá thời gian kết nối lại, bạn không thể quay lại ván đấu này.',
+    );
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+  });
+
   it('reports the real socket state instead of a fixed "connected"', async () => {
     const { red, matchId } = await startMatch();
     await openAs(red, matchId);
@@ -468,6 +482,50 @@ describe('MatchPage', () => {
     });
   });
 
+  it('does not decline on a stray Esc or tap outside, and closes when a move voids the offer', async () => {
+    const { red, black, matchId } = await startMatch();
+    const answerDraw = vi.spyOn(black.match, 'answerDraw');
+    await openAs(black, matchId);
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+
+    const backdrop = document.querySelector('.dialog-backdrop')!;
+    fireEvent.keyDown(backdrop, { key: 'Escape' });
+    fireEvent.click(backdrop);
+    expect(answerDraw).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Đối thủ đề nghị hòa' })).toBeTruthy();
+
+    // FR-17: the next committed move voids the offer.
+    await act(async () => {
+      await red.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 0,
+        from: { file: 0, rank: 3 },
+        to: { file: 0, rank: 4 },
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await screen.findByText('Lời mời hòa đã hết hiệu lực');
+  });
+
+  it('keeps the draw offer behind an open resign dialog', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(black, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+  });
+
   it('tells the offering player when the opponent declines', async () => {
     const { red, black, matchId } = await startMatch();
     await openAs(red, matchId);
@@ -498,6 +556,20 @@ describe('MatchPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(resign).not.toHaveBeenCalled();
+  });
+
+  it('closes the resign dialog when the match ends another way', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    await act(async () => {
+      await black.match.resign({ matchId, version: 0 });
+    });
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('resigns after Đồng ý: the match ends and the board locks', async () => {

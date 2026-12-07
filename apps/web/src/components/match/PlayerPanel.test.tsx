@@ -62,4 +62,14 @@ describe('PlayerPanel', () => {
     );
     expect(screen.getByText('Mất kết nối')).toBeTruthy();
   });
+
+  it('shows the check as text, not colour only (US-24, NFR-16)', () => {
+    const { rerender } = render(
+      <PlayerPanel name="Bạn" side="RED" isSelf isCurrentTurn inCheck clockText="09:00" />,
+    );
+    expect(screen.getByText('Chiếu!')).toBeTruthy();
+
+    rerender(<PlayerPanel name="Bạn" side="RED" isSelf isCurrentTurn clockText="09:00" />);
+    expect(screen.queryByText('Chiếu!')).toBeNull();
+  });
 });
