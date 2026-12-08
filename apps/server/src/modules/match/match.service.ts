@@ -132,6 +132,45 @@ export class MatchService {
     if (ended) this.publishEnded(ended);
   }
 
+  expiredDisconnectMatchIds(): Promise<string[]> {
+    return this.repository.disconnectedMatchIds(
+      new Date(this.clock.now().getTime() - RECONNECT_GRACE_MS),
+    );
+  }
+
+  async checkDisconnectForfeit(matchId: string): Promise<void> {
+    const ended = await this.repository.withLockedMatch(
+      matchId,
+      async (tx, match) => {
+        if (match.status !== 'IN_PROGRESS' || !match.roomId) return null;
+        const now = this.clock.now();
+        const seats = await tx.roomSeat.findMany({
+          where: {
+            roomId: match.roomId,
+            connectionState: 'RECONNECTING',
+            disconnectedAt: { lte: new Date(now.getTime() - RECONNECT_GRACE_MS) },
+          },
+          orderBy: [{ disconnectedAt: 'asc' }, { side: 'asc' }],
+        });
+        const expired = seats.find(
+          (seat) => seat.guestId === (seat.side === 'RED' ? match.redGuestId : match.blackGuestId),
+        );
+        if (!expired) return null;
+        return (
+          (await this.repository.timeoutLocked(tx, match, now)) ??
+          (await this.repository.finalizeLocked(
+            tx,
+            match,
+            { winner: expired.side === 'RED' ? 'BLACK' : 'RED', endReason: 'DISCONNECT_FORFEIT' },
+            now,
+          ))
+        );
+      },
+      true,
+    );
+    if (ended) this.publishEnded(ended);
+  }
+
   async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
     if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {

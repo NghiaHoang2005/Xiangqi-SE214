@@ -37,6 +37,7 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
       checkTimeout,
       resumeMatch: async () => ({ snapshot: await getSnapshot(), roomId: null }),
       expiredMatchIds: vi.fn().mockResolvedValue(['match-a']),
+      expiredDisconnectMatchIds: vi.fn().mockResolvedValue([]),
     } as unknown as MatchService,
     {
       start: (work: () => Promise<void>) => {
