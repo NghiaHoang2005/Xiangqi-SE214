@@ -593,4 +593,137 @@ describe('MatchPage', () => {
     expect(svg?.getAttribute('viewBox')).toBe('0 0 360 400');
     expect(svg?.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
   });
+
+  it('displays and clears the check banner, player badge, and checked General halo on CHECK moves (US-24, NFR-16)', async () => {
+    const { red, black, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const turnBanner = () => container.querySelector<HTMLElement>('.turn-bar')!;
+
+    // 1. RED Cannon 2 -> 5
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+    await screen.findByText('1 nước đi');
+
+    // 2. BLACK Advisor moves into palace center (creates Cannon mount against Black General)
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 1,
+        from: { file: 3, rank: 9 },
+        to: { file: 4, rank: 8 },
+      }),
+    );
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+
+    // 3. RED Cannon captures central Soldier -> puts BLACK in check
+    fireEvent.click(piece(/Pháo Đỏ tại cột 5, hàng 3/));
+    fireEvent.click(piece(/Tốt Đen tại cột 5, hàng 7, có thể ăn/));
+    await screen.findByText('3 nước đi');
+
+    expect(turnBanner().className).toContain('is-check');
+    expect(within(turnBanner()).getByText('Chiếu!')).toBeTruthy();
+    expect(within(turnBanner()).getByRole('status').textContent).toContain(
+      'Lượt đi: Phe Đen (Đối thủ)',
+    );
+    const [topPanel] = panels(container);
+    expect(within(topPanel!).getByText('Chiếu!')).toBeTruthy();
+    expect(screen.getByText('Phe Đen đang bị chiếu')).toBeTruthy();
+    expect(container.querySelector('.piece-check-halo')).not.toBeNull();
+    expect(piece(/Tướng Đen tại cột 5, hàng 10, đang bị chiếu/)).toBeTruthy();
+
+    // 4. BLACK Advisor moves back to resolve check
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 3,
+        from: { file: 4, rank: 8 },
+        to: { file: 3, rank: 9 },
+      }),
+    );
+    expect(screen.getByText('4 nước đi')).toBeTruthy();
+
+    expect(turnBanner().className).not.toContain('is-check');
+    expect(screen.queryByText('Chiếu!')).toBeNull();
+    expect(screen.queryByText('Phe Đen đang bị chiếu')).toBeNull();
+    expect(container.querySelector('.piece-check-halo')).toBeNull();
+  });
+
+  it('warns the local player when their own General is in check and clears once escaped (US-24, NFR-16)', async () => {
+    const { red, black, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const turnBanner = () => container.querySelector<HTMLElement>('.turn-bar')!;
+
+    // 1. RED moves Advisor to palace center (becomes Cannon mount)
+    fireEvent.click(piece(/Sĩ Đỏ tại cột 4, hàng 1/));
+    fireEvent.click(screen.getByTestId('square-4-1'));
+    await screen.findByText('1 nước đi');
+
+    // 2. BLACK Cannon 2 -> 5
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 1,
+        from: { file: 1, rank: 7 },
+        to: { file: 4, rank: 7 },
+      }),
+    );
+    expect(screen.getByText('2 nước đi')).toBeTruthy();
+
+    // 3. RED Horse develops away from the center
+    fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
+    fireEvent.click(screen.getByTestId('square-2-2'));
+    await screen.findByText('3 nước đi');
+
+    // 4. BLACK Cannon captures RED Soldier -> puts RED in check
+    await act(() =>
+      black.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 3,
+        from: { file: 4, rank: 7 },
+        to: { file: 4, rank: 3 },
+      }),
+    );
+    expect(screen.getByText('4 nước đi')).toBeTruthy();
+
+    expect(turnBanner().className).toContain('is-check');
+    expect(within(turnBanner()).getByText('Chiếu!')).toBeTruthy();
+    expect(within(turnBanner()).getByRole('status').textContent).toContain('Lượt đi: Phe Đỏ (Bạn)');
+    const [, bottomPanel] = panels(container);
+    expect(within(bottomPanel!).getByText('Chiếu!')).toBeTruthy();
+    expect(screen.getByText('Phe Đỏ đang bị chiếu')).toBeTruthy();
+    expect(piece(/Tướng Đỏ tại cột 5, hàng 1, đang bị chiếu/)).toBeTruthy();
+
+    // 5. RED moves Advisor out of the check line to escape
+    fireEvent.click(piece(/Sĩ Đỏ tại cột 5, hàng 2/));
+    fireEvent.click(screen.getByTestId('square-3-0'));
+    await screen.findByText('5 nước đi');
+
+    expect(turnBanner().className).not.toContain('is-check');
+    expect(screen.queryByText('Chiếu!')).toBeNull();
+    expect(screen.queryByText('Phe Đỏ đang bị chiếu')).toBeNull();
+    expect(container.querySelector('.piece-check-halo')).toBeNull();
+  });
+
+  it('shows checkmate banner when a snapshot/resync reports CHECKMATE (US-24)', async () => {
+    const { red, matchId } = await startMatch();
+    const base = await red.match.joinMatch(matchId);
+    vi.spyOn(red.match, 'joinMatch').mockResolvedValueOnce({
+      ...base,
+      status: 'FINISHED',
+      turn: 'BLACK',
+      checkState: 'CHECKMATE',
+      result: { winner: 'RED', endReason: 'CHECKMATE' },
+    });
+
+    const { container } = await openAs(red, matchId);
+    const turnBanner = container.querySelector<HTMLElement>('.turn-bar')!;
+    expect(turnBanner.className).toContain('is-check');
+    expect(within(turnBanner).getByText('Chiếu bí!')).toBeTruthy();
+    expect(within(turnBanner).getByRole('status').textContent).toContain('Đã kết thúc');
+    expect(screen.getByText('Ván đấu đã kết thúc')).toBeTruthy();
+  });
 });

@@ -18,6 +18,8 @@ export interface XiangqiBoardProps {
   orientation?: Side;
   /** Current turn side for accessible announcements */
   turn?: Side;
+  /** Whether the side to move's General is in check (US-24) */
+  inCheck?: boolean;
   /** Currently selected square, if any */
   selectedSquare?: Square | null;
   /** Legal destination squares for the selected piece (US-19 / SCRUM-157) */
@@ -130,6 +132,7 @@ export function XiangqiBoard({
   board = createInitialPosition().board,
   orientation = 'RED',
   turn,
+  inCheck = false,
   selectedSquare,
   legalMoves = [],
   lastMove,
@@ -148,7 +151,8 @@ export function XiangqiBoard({
 
   const orientationText = orientation === 'RED' ? 'Đỏ' : 'Đen';
   const turnText = turn ? `, lượt: Phe ${turn === 'RED' ? 'Đỏ' : 'Đen'}` : '';
-  const accessibleBoardLabel = `Bàn cờ tướng 9×10, góc nhìn phe ${orientationText}${turnText}`;
+  const checkText = turn && inCheck ? ', đang bị chiếu' : '';
+  const accessibleBoardLabel = `Bàn cờ tướng 9×10, góc nhìn phe ${orientationText}${turnText}${checkText}`;
 
   const legalMoveKeys = new Set(legalMoves.map(squareKey));
   const selectedPiece = selectedSquare ? board[squareToIndex(selectedSquare)] : null;
@@ -226,6 +230,9 @@ export function XiangqiBoard({
         const isCaptureTarget = legalMoveKeys.has(squareKey(square));
         const isLastMoveSquare =
           isSameSquare(lastMove?.from, square) || isSameSquare(lastMove?.to, square);
+        const isCheckedGeneral = Boolean(
+          inCheck && turn && piece.type === 'GENERAL' && piece.side === turn,
+        );
 
         const handlePieceClick = () => {
           if (onPieceClick) onPieceClick(piece, square);
@@ -235,7 +242,13 @@ export function XiangqiBoard({
         const baseLabel = `${PIECE_NAMES_VI[piece.side][piece.type]} tại cột ${
           file + 1
         }, hàng ${rank + 1}`;
-        const pieceAriaLabel = isCaptureTarget ? `${baseLabel}, có thể ăn` : baseLabel;
+        const pieceAriaLabel = [
+          baseLabel,
+          isCheckedGeneral ? 'đang bị chiếu' : null,
+          isCaptureTarget ? 'có thể ăn' : null,
+        ]
+          .filter(Boolean)
+          .join(', ');
 
         const token = (
           <PieceToken
@@ -248,6 +261,7 @@ export function XiangqiBoard({
             selected={isSelected}
             isLastMove={isLastMoveSquare}
             isCaptureTarget={isCaptureTarget}
+            inCheck={isCheckedGeneral}
             onClick={onPieceClick || onSquareClick ? handlePieceClick : undefined}
             ariaLabel={pieceAriaLabel}
           />
@@ -283,6 +297,7 @@ export function XiangqiBoard({
       className={`xiangqi-board-container ${className}`.trim()}
       data-orientation={orientation}
       data-legal-count={legalMoves.length}
+      data-in-check={inCheck ? 'true' : 'false'}
       aria-label={accessibleBoardLabel}
       role="region"
     >

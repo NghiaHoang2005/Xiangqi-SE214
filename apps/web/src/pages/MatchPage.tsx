@@ -372,6 +372,9 @@ export function MatchPage() {
   const shownBoard = pendingMove?.position.board ?? match.position.board;
   const shownLastMove = pendingMove ?? match.lastMove;
 
+  // Server turn governs banners, clocks, and check state until MoveAccepted updates them.
+  const serverTurn = match.position.turn;
+  const isLive = match.status === 'IN_PROGRESS';
   const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
 
   const renderSeat = (side: Side) => {
@@ -386,18 +389,16 @@ export function MatchPage() {
         side={side}
         isSelf={isSelf}
         // The server turn, like the running clock: a pending move has not passed the turn yet.
-        isCurrentTurn={match.status === 'IN_PROGRESS' && match.position.turn === side}
+        isCurrentTurn={isLive && serverTurn === side}
         clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
-        inCheck={inCheck && match.position.turn === side}
+        inCheck={inCheck && serverTurn === side}
         capturedPieces={captured}
       />
     );
   };
 
   const opponentDeadline =
-    match.status === 'IN_PROGRESS' && mySide
-      ? (reconnectDeadlines[otherSide(mySide)] ?? null)
-      : null;
+    isLive && mySide ? (reconnectDeadlines[otherSide(mySide)] ?? null) : null;
 
   return (
     <div className="match-page">
@@ -406,8 +407,10 @@ export function MatchPage() {
       <TurnStatusBar
         matchCode={matchId.slice(0, 8)}
         modeLabel={MODE_LABEL[match.mode]}
-        currentTurn={turn}
-        isLive={match.status === 'IN_PROGRESS'}
+        currentTurn={serverTurn}
+        isLive={isLive}
+        isSelfTurn={mySide !== null ? serverTurn === mySide : undefined}
+        checkState={match.checkState}
         onFlipBoard={flipBoard}
       />
 
@@ -423,7 +426,8 @@ export function MatchPage() {
           <XiangqiBoard
             board={shownBoard}
             orientation={bottomSide}
-            turn={turn}
+            turn={pendingMove ? turn : serverTurn}
+            inCheck={inCheck && !pendingMove}
             selectedSquare={effectiveSelectedSquare}
             legalMoves={legalMoves}
             lastMove={shownLastMove}
@@ -442,7 +446,7 @@ export function MatchPage() {
             <p className="match-side-desc">Đồng hồ: {timeControlText(match.timeControl)}</p>
             <div className="match-side-meta">
               <span>
-                Lượt hiện tại: <strong>{SIDE_NAME[turn]}</strong>
+                Lượt hiện tại: <strong>{SIDE_NAME[serverTurn]}</strong>
               </span>
               <span role="status" aria-live="polite">
                 {match.status === 'FINISHED' ? (
@@ -450,7 +454,7 @@ export function MatchPage() {
                 ) : submitting ? (
                   'Đang gửi nước đi…'
                 ) : (
-                  inCheck && <strong>{SIDE_NAME[turn]} đang bị chiếu</strong>
+                  inCheck && <strong>{SIDE_NAME[serverTurn]} đang bị chiếu</strong>
                 )}
               </span>
             </div>
