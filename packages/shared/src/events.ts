@@ -25,6 +25,8 @@ export const ServerEvent = {
   AIThinking: 'AIThinking',
   AIError: 'AIError',
   GameEnded: 'GameEnded',
+  /** UC-09: an offer opened or closed; same name as the client event (SRS 9.3, two-way). */
+  DrawOffer: 'DrawOffer',
   ConnectionState: 'ConnectionState',
   MatchFound: 'MatchFound',
   RatingUpdated: 'RatingUpdated',
@@ -49,6 +51,14 @@ export interface ClientEventContracts {
     request: import('./match').SubmitMoveRequest;
     ack: import('./match').MoveAcceptedPayload;
   };
+  DrawOffer: {
+    request: import('./match').DrawOfferRequest;
+    ack: import('./match').DrawOfferPayload;
+  };
+  DrawResponse: {
+    request: import('./match').DrawResponseRequest;
+    ack: import('./match').DrawOfferPayload;
+  };
   Resign: {
     request: import('./match').ResignRequest;
     ack: import('./match').GameEndedPayload;
@@ -61,6 +71,7 @@ export interface ServerEventPayloads {
   MatchStarted: import('./room').MatchStartedPayload;
   MoveAccepted: import('./match').MoveAcceptedPayload;
   GameEnded: import('./match').GameEndedPayload;
+  DrawOffer: import('./match').DrawOfferPayload;
   ConnectionState: import('./match').ConnectionStatePayload;
 }
 

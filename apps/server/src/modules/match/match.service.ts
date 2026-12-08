@@ -26,6 +26,10 @@ import {
   type Piece,
   type Square,
   type ResignRequest,
+  type DrawOfferPayload,
+  type DrawOfferRequest,
+  type DrawResponseRequest,
+  type Side,
   type SubmitMoveRequest,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
@@ -34,9 +38,12 @@ import {
   type MoveDecision,
   type RunningMatch,
   type MatchEnd,
+  clearDrawOffer,
+  openDrawOffer,
 } from './match.repository';
 import { ClockService } from '../clock/clock.service';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -88,6 +95,85 @@ export class MatchService {
   private publishEnded(match: Match): void {
     const payload = this.gameEnded(match);
     if (payload) this.endEvents.emit('ended', payload);
+  }
+
+  private async withDrawMatch<T>(
+    guestId: string,
+    matchId: unknown,
+    work: (tx: Prisma.TransactionClient, match: Match, side: Side, now: Date) => Promise<T>,
+  ): Promise<T> {
+    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (typeof matchId !== 'string' || !UUID.test(matchId)) {
+      throw new DomainException(ErrorCode.NOT_FOUND);
+    }
+    const result = await this.repository.withLockedMatch(matchId, async (tx, match) => {
+      const side =
+        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      if (match.status !== 'IN_PROGRESS') throw new DomainException(ErrorCode.GAME_FINISHED);
+      if (match.mode === 'PVE') throw new DomainException(ErrorCode.VALIDATION_FAILED);
+      const now = this.clock.now();
+      const ended = await this.repository.timeoutLocked(tx, match, now);
+      return ended
+        ? { kind: 'timeout' as const, ended }
+        : { kind: 'action' as const, value: await work(tx, match, side, now) };
+    });
+    if (result.kind === 'timeout') {
+      this.publishEnded(result.ended);
+      throw new DomainException(ErrorCode.GAME_FINISHED);
+    }
+    return result.value;
+  }
+
+  offerDraw(guestId: string, request: DrawOfferRequest | undefined): Promise<DrawOfferPayload> {
+    return this.withDrawMatch<DrawOfferPayload>(
+      guestId,
+      request?.matchId,
+      async (tx, match, offeredBy) => {
+        const version = request!.version;
+        if (!Number.isSafeInteger(version) || version < 0) invalid('version');
+        if (match.version !== version) throw new DomainException(ErrorCode.STALE_STATE);
+        if (openDrawOffer(match)) throw new DomainException(ErrorCode.DRAW_OFFER_PENDING);
+        const offerId = randomUUID();
+        await tx.match.update({
+          where: { matchId: match.matchId },
+          data: { drawOfferId: offerId, drawOfferedBy: offeredBy },
+        });
+        return { matchId: match.matchId, offerId, offeredBy, version, status: 'OPEN' };
+      },
+    );
+  }
+
+  answerDraw(
+    guestId: string,
+    request: DrawResponseRequest | undefined,
+  ): Promise<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }> {
+    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }>(
+      guestId,
+      request?.matchId,
+      async (tx, match, side, now) => {
+        const { offerId, action } = request!;
+        if (typeof offerId !== 'string' || !UUID_V4.test(offerId)) invalid('offerId');
+        if (action !== 'ACCEPT' && action !== 'DECLINE') invalid('action');
+        const offer = openDrawOffer(match);
+        if (!offer || offer.offerId !== offerId) throw new DomainException(ErrorCode.NOT_FOUND);
+        if (offer.offeredBy === side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+        if (action === 'DECLINE') {
+          await tx.match.update({ where: { matchId: match.matchId }, data: clearDrawOffer });
+          return { offer: { ...offer, status: 'DECLINED' }, ended: null };
+        }
+        const ended = (await this.repository.finalizeLocked(
+          tx,
+          match,
+          { winner: null, endReason: 'DRAW_AGREEMENT' },
+          now,
+        ))!;
+        return {
+          offer: { ...offer, status: 'ACCEPTED', version: ended.version },
+          ended: this.gameEnded(ended),
+        };
+      },
+    );
   }
 
   async resign(guestId: string, request: ResignRequest | undefined): Promise<GameEndedPayload> {
@@ -335,6 +421,7 @@ export class MatchService {
         : lastMove;
     const position = match.snapshot as unknown as Position;
     const clocks = this.clock.remaining(match, now);
+    const drawOffer = openDrawOffer(match);
     return {
       matchId: match.matchId,
       mode: match.mode,
@@ -352,6 +439,7 @@ export class MatchService {
       ply: last?.ply ?? 0,
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       serverTime: now.toISOString(),
+      ...(drawOffer ? { drawOffer } : {}),
       result:
         match.status === 'FINISHED' && match.endReason
           ? { winner: match.winner, endReason: match.endReason }
@@ -397,7 +485,12 @@ export class MatchService {
     const payload = this.movePayload(result.move);
     // A retry never ends the match again: GameEnded is sent once, with the first commit.
     const ended = result.replayed ? null : this.gameEnded(result.match);
-    return { payload, replayed: result.replayed, ended };
+    return {
+      payload,
+      replayed: result.replayed,
+      ended,
+      ...(result.expiredOffer ? { expiredOffer: result.expiredOffer } : {}),
+    };
   }
 
   private movePayload(move: Move): MoveAcceptedPayload {

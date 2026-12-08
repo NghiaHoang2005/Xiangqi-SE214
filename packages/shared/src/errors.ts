@@ -13,6 +13,8 @@ export const ErrorCode = {
   QUEUE_ALREADY_ACTIVE: 'QUEUE_ALREADY_ACTIVE',
   /** UC-09 E1: another draw offer is still open. */
   DRAW_OFFER_PENDING: 'DRAW_OFFER_PENDING',
+  /** UC-09 E1: another draw offer is still open. */
+  DRAW_OFFER_PENDING: 'DRAW_OFFER_PENDING',
   // Generic codes for failures that are not tied to one use case.
   VALIDATION_FAILED: 'VALIDATION_FAILED',
   NOT_FOUND: 'NOT_FOUND',

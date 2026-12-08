@@ -26,6 +26,9 @@ import {
   type RequestEnvelope,
   type RoomView,
   type ResignRequest,
+  type DrawOfferPayload,
+  type DrawOfferRequest,
+  type DrawResponseRequest,
   type SubmitMoveRequest,
   type MoveAcceptedPayload,
   type GameEndedPayload,
@@ -297,6 +300,7 @@ export class GameGateway
             );
           }
         }
+        if (result.expiredOffer) this.publishDrawOffer(result.expiredOffer);
         if (result.ended) {
           // A game-ending move is followed by GameEnded, exactly once per match (UC-13).
           try {
@@ -323,6 +327,45 @@ export class GameGateway
       const guest = await this.authenticateGuest(client);
       return this.inMatchOrder(payload?.matchId, () => this.matches.resign(guest.guestId, payload));
     });
+  }
+
+  @SubscribeMessage(ClientEvent.DrawOffer)
+  offerDraw(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: DrawOfferRequest | undefined,
+  ): Promise<Ack<DrawOfferPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const offer = await this.matches.offerDraw(guest.guestId, payload);
+        this.publishDrawOffer(offer);
+        return offer;
+      });
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.DrawResponse)
+  answerDraw(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: DrawResponseRequest | undefined,
+  ): Promise<Ack<DrawOfferPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const { offer, ended } = await this.matches.answerDraw(guest.guestId, payload);
+        this.publishDrawOffer(offer);
+        if (ended) this.publishEnded(ended);
+        return offer;
+      });
+    });
+  }
+
+  private publishDrawOffer(offer: DrawOfferPayload): void {
+    try {
+      this.server.to(`match:${offer.matchId}`).emit(ServerEvent.DrawOffer, offer);
+    } catch {
+      this.logger.warn(`DrawOffer delivery failed matchId=${offer.matchId}`);
+    }
   }
 
   /** Trusted backend entry point for end triggers. */

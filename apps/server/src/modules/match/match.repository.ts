@@ -12,6 +12,7 @@ import type {
 import {
   END_REASONS,
   ErrorCode,
+  type DrawOfferPayload,
   type MoveRejectionCode,
   type Piece,
   type Square,
@@ -73,7 +74,13 @@ export type RunningMatch = ClockedMatch & Pick<Match, 'matchId'>;
  * MoveRejected snapshot from it (docs/api-contract.md section 6).
  */
 export type CommitResult =
-  | { status: 'accepted'; move: Move; match: Match; replayed: boolean }
+  | {
+      status: 'accepted';
+      move: Move;
+      match: Match;
+      replayed: boolean;
+      expiredOffer?: DrawOfferPayload;
+    }
   | {
       status: 'rejected';
       code: MoveRejectionCode;
@@ -86,6 +93,19 @@ const sameSquare = (stored: Prisma.JsonValue, square: Square) => {
   const s = stored as Partial<Square> | null;
   return s?.file === square.file && s?.rank === square.rank;
 };
+
+export function openDrawOffer(match: Match): DrawOfferPayload | undefined {
+  if (match.status !== 'IN_PROGRESS' || !match.drawOfferId || !match.drawOfferedBy) return;
+  return {
+    matchId: match.matchId,
+    offerId: match.drawOfferId,
+    offeredBy: match.drawOfferedBy,
+    version: match.version,
+    status: 'OPEN',
+  };
+}
+
+export const clearDrawOffer = { drawOfferId: null, drawOfferedBy: null } as const;
 
 @Injectable()
 export class MatchRepository {
@@ -166,6 +186,7 @@ export class MatchRepository {
         status: 'FINISHED',
         winner: end.winner,
         endReason: end.endReason,
+        ...(match.drawOfferId ? clearDrawOffer : {}),
         endedAt: now,
         clocks: moveState?.clocks ??
           clocks ?? {
@@ -301,6 +322,7 @@ export class MatchRepository {
           createdAt: now,
         },
       });
+      const offer = openDrawOffer(match);
       const updated = decision.end
         ? (await this.finalizeLocked(tx, match, decision.end, now, decision))!
         : await tx.match.update({
@@ -309,10 +331,17 @@ export class MatchRepository {
               snapshot: decision.snapshot,
               clocks: decision.clocks,
               turn: decision.turn,
+              ...(offer ? clearDrawOffer : {}),
               version,
             },
           });
-      return { status: 'accepted', move, match: updated, replayed: false };
+      return {
+        status: 'accepted',
+        move,
+        match: updated,
+        replayed: false,
+        ...(offer ? { expiredOffer: { ...offer, status: 'EXPIRED', version } } : {}),
+      };
     });
   }
 }
