@@ -19,6 +19,8 @@ function fixture() {
     status: 'IN_PROGRESS',
     version: 4,
     turn: 'RED',
+    redGuestId: 'red',
+    blackGuestId: 'black',
     clocks: { redMs: 600000, blackMs: 590000, turnStartedAt: start.toISOString() },
     winner: null,
     endReason: null,
@@ -51,6 +53,25 @@ function fixture() {
 }
 
 describe('Finalize match', () => {
+  it('authorizes resignation, rejects a stale version and replays only for the resigning seat', async () => {
+    const f = fixture();
+    const request = { matchId: f.match.matchId, version: f.match.version };
+    await expect(f.service.resign('spectator', request)).rejects.toMatchObject({
+      code: 'ACCESS_DENIED',
+    });
+    await expect(f.service.resign('red', { ...request, version: 0 })).rejects.toMatchObject({
+      code: 'STALE_STATE',
+    });
+    const ended = await f.service.resign('red', request);
+    expect(ended).toMatchObject({ winner: 'BLACK', endReason: 'RESIGN', version: 5 });
+    expect(await f.service.resign('red', request)).toEqual(ended);
+    await expect(f.service.resign('black', request)).rejects.toMatchObject({
+      code: 'GAME_FINISHED',
+    });
+    expect(f.update).toHaveBeenCalledTimes(1);
+    expect(f.published).toHaveBeenCalledTimes(1);
+  });
+
   it.each(END_REASONS)(
     'persists %s, freezes clocks and publishes only the first committed end',
     async (endReason) => {
