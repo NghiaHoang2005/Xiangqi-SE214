@@ -35,6 +35,8 @@ import {
 import { Button, useOptionalToast, type ToastItem } from '../components/ui';
 import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
+import { ResultDialog } from '../components/match/ResultDialog';
+import { describeResult } from '../match/matchResult';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
@@ -150,6 +152,7 @@ export function MatchPage() {
   // Shown only while the server is still at `version`; any newer state supersedes it.
   const [pending, setPending] = useState<{ move: LocalMove; version: number } | null>(null);
   const [flipped, setFlipped] = useState(false);
+  const [resultOpen, setResultOpen] = useState(true);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [reconnectDeadlines, setReconnectDeadlines] = useState<Partial<Record<Side, string>>>({});
 
@@ -394,6 +397,9 @@ export function MatchPage() {
     );
   };
 
+  const finished = match.status === 'FINISHED';
+  const resultView = finished && match.result ? describeResult(match.result, mySide) : null;
+
   const opponentDeadline =
     match.status === 'IN_PROGRESS' && mySide
       ? (reconnectDeadlines[otherSide(mySide)] ?? null)
@@ -418,7 +424,10 @@ export function MatchPage() {
       />
 
       <div className="match-layout">
-        <div className="match-board-card">
+        <div
+          className={`match-board-card ${finished ? 'is-locked' : ''}`.trim()}
+          data-locked={finished ? 'true' : undefined}
+        >
           {renderSeat(otherSide(bottomSide))}
           <XiangqiBoard
             board={shownBoard}
@@ -428,7 +437,8 @@ export function MatchPage() {
             legalMoves={legalMoves}
             lastMove={shownLastMove}
             animateLastMove={pendingMove !== null || match.lastMoveIsLive}
-            onSquareClick={handleSquareClick}
+            // A finished match locks the board: pieces stop being buttons (FR-19, UC-13).
+            onSquareClick={finished ? undefined : handleSquareClick}
           />
           {renderSeat(bottomSide)}
         </div>
@@ -458,6 +468,22 @@ export function MatchPage() {
               {lastMoveAnnouncement(match)}
             </p>
           </section>
+
+          {resultView && (
+            <section className="match-side-card match-result-card" aria-label="Kết quả ván đấu">
+              <h2 className="match-side-title">{resultView.title}</h2>
+              <p className="match-side-desc">{resultView.reason}</p>
+              <p className="muted match-side-empty">Bàn cờ đã khóa.</p>
+              <Button
+                variant="secondary"
+                size="md"
+                className="match-action-btn"
+                onClick={() => setResultOpen(true)}
+              >
+                Xem kết quả
+              </Button>
+            </section>
+          )}
 
           <section className="match-side-card">
             <div className="match-side-head">
@@ -493,7 +519,22 @@ export function MatchPage() {
         <button type="button" className="match-mob-btn" onClick={flipBoard}>
           Đảo góc nhìn
         </button>
+        {resultView && (
+          <button type="button" className="match-mob-btn" onClick={() => setResultOpen(true)}>
+            Xem kết quả
+          </button>
+        )}
       </div>
+
+      {finished && match.result && (
+        <ResultDialog
+          open={resultOpen}
+          result={match.result}
+          mySide={mySide}
+          onClose={() => setResultOpen(false)}
+          onHome={() => navigate(paths.home)}
+        />
+      )}
     </div>
   );
 }

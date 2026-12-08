@@ -404,6 +404,63 @@ describe('MatchPage', () => {
     expect(await screen.findByText('Ván đấu đã kết thúc')).toBeTruthy();
   });
 
+  it('shows the result screen and locks the board when the match ends (US-25, FR-19)', async () => {
+    const { red, matchId } = await startMatch();
+    const { container } = await openAs(red, matchId);
+    const submitMove = vi.spyOn(red.match, 'submitMove');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    act(() =>
+      bus.publish({
+        type: 'GameEnded',
+        payload: {
+          matchId,
+          version: 1,
+          winner: 'BLACK',
+          endReason: 'TIMEOUT',
+          clocks: { redMs: 0, blackMs: 600_000 },
+          endedAt: new Date().toISOString(),
+        },
+      }),
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Bạn đã thua' });
+    expect(within(dialog).getByText('Bạn đã hết giờ.')).toBeTruthy();
+    expect(container.querySelector('.match-board-card')?.getAttribute('data-locked')).toBe('true');
+
+    // Locked: pieces are no longer buttons, so no piece can be selected or moved.
+    fireEvent.click(screen.getByRole('button', { name: 'Xem bàn cờ' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: /(Đỏ|Đen).+tại cột/ })).toBeNull();
+    fireEvent.click(screen.getByTestId('square-4-2'));
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count'),
+    ).toBe('0');
+    expect(submitMove).not.toHaveBeenCalled();
+    for (const button of screen.getAllByRole('button', { name: 'Xem kết quả' })) {
+      expect(button).toBeTruthy();
+    }
+
+    // The result can be opened again.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Xem kết quả' })[0]!);
+    expect(screen.getByRole('dialog', { name: 'Bạn đã thua' })).toBeTruthy();
+  });
+
+  it('shows a draw result from a finished snapshot', async () => {
+    const { red, matchId } = await startMatch();
+    const base = await red.match.joinMatch(matchId);
+    vi.spyOn(red.match, 'joinMatch').mockResolvedValueOnce({
+      ...base,
+      status: 'FINISHED',
+      result: { winner: null, endReason: 'DRAW_AGREEMENT' },
+    });
+
+    await openAs(red, matchId);
+
+    expect(screen.getByRole('dialog', { name: 'Ván đấu hòa' })).toBeTruthy();
+    expect(screen.getAllByText('Hai bên đã thỏa thuận hòa.')).toHaveLength(2);
+  });
+
   it('sends JoinMatch again after a reconnect', async () => {
     const { red, matchId } = await startMatch();
     const joinMatch = vi.spyOn(red.match, 'joinMatch');
