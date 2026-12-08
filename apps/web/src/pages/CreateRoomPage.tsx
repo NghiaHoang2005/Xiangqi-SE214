@@ -2,7 +2,7 @@ import { ErrorCode, TIME_CONTROL_PRESETS, type SidePreference } from '@xiangqi/s
 import { type FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../components/ui';
-import { ApiRequestError } from '../lib/errors';
+import { errorView } from '../lib/errorMessages';
 import { paths } from '../routes';
 import { CLOCK_NAMES, clockHint, timeControlKey } from '../room/timeControl';
 import { getServices } from '../services';
@@ -24,18 +24,17 @@ const INVALID_CONFIG_MESSAGE =
   `Phe: ${SIDE_OPTIONS.map((s) => s.label).join(', ')}.`;
 
 function errorMessage(err: unknown): string {
-  if (err instanceof ApiRequestError) {
-    switch (err.error.code) {
-      case ErrorCode.VALIDATION_FAILED:
-        return INVALID_CONFIG_MESSAGE;
-      case 'NETWORK_ERROR':
-      case 'TIMEOUT':
-        return 'Không kết nối được máy chủ. Vui lòng thử lại.';
-      case ErrorCode.RATE_LIMITED:
-        return 'Bạn thao tác quá nhanh. Vui lòng chờ một chút rồi thử lại.';
-    }
-  }
-  return 'Không tạo được phòng. Vui lòng thử lại.';
+  return errorView(
+    err,
+    { message: 'Không tạo được phòng. Vui lòng thử lại.', action: 'retry' },
+    {
+      [ErrorCode.VALIDATION_FAILED]: { message: INVALID_CONFIG_MESSAGE, action: 'reenter' },
+      [ErrorCode.ACCESS_DENIED]: {
+        message: 'Không tạo được phòng. Vui lòng thử lại.',
+        action: 'retry',
+      },
+    },
+  ).message;
 }
 
 /** US-13 / UC-03 (FR-02, FR-05, CFG-05): the host picks a clock and a side before the room exists. */
