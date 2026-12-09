@@ -10,6 +10,7 @@ import {
   MatchPage,
   NotFoundPage,
   RankedPage,
+  RegisterPage,
   ReplayPage,
   RoomPage,
 } from './pages';
@@ -28,6 +29,7 @@ export const routes: RouteObject[] = [
       { path: paths.history, element: <HistoryPage /> },
       { path: paths.replay(), element: <ReplayPage /> },
       { path: paths.login, element: <LoginPage /> },
+      { path: paths.register, element: <RegisterPage /> },
       { path: paths.ranked, element: <RankedPage /> },
       { path: paths.leaderboard, element: <LeaderboardPage /> },
       { path: '*', element: <NotFoundPage /> },

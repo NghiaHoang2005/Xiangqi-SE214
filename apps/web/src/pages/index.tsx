@@ -66,3 +66,5 @@ export const NotFoundPage = () => (
     </p>
   </section>
 );
+
+export { RegisterPage } from './auth/RegisterPage';
