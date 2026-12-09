@@ -11,8 +11,6 @@ import {
   type ClockState,
   type EndReason,
   type GameMode,
-  type HistoryOpponent,
-  type HistoryOutcome,
   type Piece,
   type Side,
   type Square,
@@ -25,6 +23,16 @@ import {
  * matches over the last 30 days. Moves are legal (Rules Engine), and the same guest always
  * gets the same matches, so the history list and the replay agree.
  */
+/** Same shapes as the history contract, kept local so this file builds without it. */
+export type DemoOutcome = 'WIN' | 'DRAW' | 'LOSS';
+export interface DemoOpponent {
+  kind: 'HUMAN' | 'AI';
+  name: string;
+  rating: number | null;
+  aiDifficulty: AiDifficulty | null;
+  aiApproxRating: number | null;
+}
+
 export const MOCK_DEMO_HISTORY_KEY = 'xq.mock.demoHistory';
 export const DEMO_MATCH_COUNT = 48;
 
@@ -42,8 +50,8 @@ export interface DemoMatch {
   mode: GameMode;
   timeControl: TimeControl;
   mySide: Side;
-  opponent: HistoryOpponent;
-  outcome: HistoryOutcome;
+  opponent: DemoOpponent;
+  outcome: DemoOutcome;
   endReason: EndReason;
   eloDelta: number | null;
   /** Elo of this player before the match; null outside ranked. */
@@ -127,7 +135,7 @@ function playRandomGame(random: () => number, plies: number, tc: TimeControl): D
 export function demoMatches(guestId: string, now: number): DemoMatch[] {
   const random = rng(hash(guestId));
   const modes: GameMode[] = ['PVP_RANKED', 'PVP', 'PVE', 'PVP_RANKED'];
-  const outcomes: HistoryOutcome[] = ['WIN', 'LOSS', 'DRAW', 'WIN', 'WIN', 'LOSS', 'WIN'];
+  const outcomes: DemoOutcome[] = ['WIN', 'LOSS', 'DRAW', 'WIN', 'WIN', 'LOSS', 'WIN'];
   const difficulties: AiDifficulty[] = ['EASY', 'MEDIUM', 'HARD'];
   let rating = 1200;
   let endedAt = now - Math.floor(DAY_MS / 3);
@@ -141,7 +149,7 @@ export function demoMatches(guestId: string, now: number): DemoMatch[] {
     const outcome = outcomes[Math.floor(random() * outcomes.length)]!;
     const mySide: Side = random() < 0.6 ? 'RED' : 'BLACK';
     const difficulty = difficulties[i % difficulties.length]!;
-    const opponent: HistoryOpponent =
+    const opponent: DemoOpponent =
       mode === 'PVE'
         ? {
             kind: 'AI',
