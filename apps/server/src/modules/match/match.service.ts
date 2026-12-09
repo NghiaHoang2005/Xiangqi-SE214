@@ -25,6 +25,7 @@ import {
   type TimeControl,
   type Piece,
   type Square,
+  type ResignRequest,
   type SubmitMoveRequest,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
@@ -87,6 +88,41 @@ export class MatchService {
   private publishEnded(match: Match): void {
     const payload = this.gameEnded(match);
     if (payload) this.endEvents.emit('ended', payload);
+  }
+
+  async resign(guestId: string, request: ResignRequest | undefined): Promise<GameEndedPayload> {
+    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
+      throw new DomainException(ErrorCode.NOT_FOUND);
+    }
+    if (!Number.isSafeInteger(request.version) || request.version < 0) invalid('version');
+
+    const result = await this.repository.withLockedMatch(request.matchId, async (tx, match) => {
+      const side =
+        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      const winner = side === 'RED' ? 'BLACK' : 'RED';
+      if (match.status === 'FINISHED') {
+        if (match.endReason === 'RESIGN' && match.winner === winner) {
+          return { match, finalized: false };
+        }
+        throw new DomainException(ErrorCode.GAME_FINISHED);
+      }
+      const now = this.clock.now();
+      const timedOut = await this.repository.timeoutLocked(tx, match, now);
+      if (timedOut) return { match: timedOut, finalized: true };
+      if (match.version !== request.version) throw new DomainException(ErrorCode.STALE_STATE);
+      const ended = await this.repository.finalizeLocked(
+        tx,
+        match,
+        { winner, endReason: 'RESIGN' },
+        now,
+      );
+      return { match: ended!, finalized: true };
+    });
+    if (result.finalized) this.publishEnded(result.match);
+    if (result.match.endReason !== 'RESIGN') throw new DomainException(ErrorCode.GAME_FINISHED);
+    return this.gameEnded(result.match)!;
   }
 
   async checkTimeout(matchId: string): Promise<void> {

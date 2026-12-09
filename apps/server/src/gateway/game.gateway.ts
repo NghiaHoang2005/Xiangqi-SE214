@@ -25,6 +25,7 @@ import {
   type PingResult,
   type RequestEnvelope,
   type RoomView,
+  type ResignRequest,
   type SubmitMoveRequest,
   type MoveAcceptedPayload,
   type GameEndedPayload,
@@ -302,7 +303,18 @@ export class GameGateway
     });
   }
 
-  /** Trusted backend entry point for future end triggers; no client event is exposed. */
+  @SubscribeMessage(ClientEvent.Resign)
+  resign(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: ResignRequest | undefined,
+  ): Promise<Ack<GameEndedPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(guest.guestId, payload));
+    });
+  }
+
+  /** Trusted backend entry point for end triggers. */
   finalizeMatch(matchId: string, end: MatchEnd) {
     return this.inMatchOrder(matchId, () => this.matches.finalizeMatch(matchId, end));
   }

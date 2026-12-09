@@ -29,6 +29,11 @@ export interface JoinMatchResult extends MatchSnapshot {
   history: MoveAcceptedPayload[];
 }
 
+export interface ResignRequest extends RequestEnvelope {
+  matchId: string;
+  version: number;
+}
+
 export interface SubmitMoveRequest extends RequestEnvelope {
   matchId: string;
   moveId: string;
