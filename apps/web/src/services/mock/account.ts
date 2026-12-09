@@ -13,11 +13,14 @@ import { delay, fail, randomBase64Url, readJson, writeJson, type KeyValueStorage
 
 /** Accounts of the in-browser mock, shared by every tab like a real server. */
 export const MOCK_ACCOUNTS_KEY = 'xq.mock.accounts';
+/** The signed-in account: localStorage with "remember" (30 days), else sessionStorage. */
+export const MOCK_AUTH_KEY = 'xq.mock.auth';
 /** Wrong-login counters per account and per "IP" (one browser = one IP here). */
 export const MOCK_LOGIN_GUARD_KEY = 'xq.mock.loginGuard';
 
 const LOCK_MS = LOGIN_LOCK_MINUTES * 60_000;
 const IP_KEY = 'ip:local';
+const REMEMBER_MS = 30 * 24 * 60 * 60_000;
 
 interface StoredAccount {
   accountId: string;
@@ -26,6 +29,11 @@ interface StoredAccount {
   salt: string;
   /** SHA-256 of salt + password: the mock never keeps a password (the server uses Argon2id). */
   hash: string;
+}
+
+interface AuthCookie {
+  email: string;
+  expiresAt: number | null;
 }
 
 interface Guard {
@@ -42,9 +50,15 @@ async function hashPassword(salt: string, password: string): Promise<string> {
 const view = ({ accountId, email, elo }: StoredAccount): AccountView => ({ accountId, email, elo });
 
 export function createMockAccountService(
-  opts: { storage?: KeyValueStorage; latencyMs?: number; now?: () => number } = {},
+  opts: {
+    storage?: KeyValueStorage;
+    sessionStorage?: KeyValueStorage;
+    latencyMs?: number;
+    now?: () => number;
+  } = {},
 ): AccountService {
   const storage = opts.storage ?? window.localStorage;
+  const session = opts.sessionStorage ?? window.sessionStorage;
   const latencyMs = opts.latencyMs ?? Number(import.meta.env.VITE_MOCK_LATENCY_MS ?? 300);
   const now = opts.now ?? Date.now;
 
@@ -127,6 +141,13 @@ export function createMockAccountService(
       const all = guards();
       delete all[`account:${email}`];
       writeJson(storage, MOCK_LOGIN_GUARD_KEY, all);
+      // Like the refresh cookie: kept 30 days with "remember", else until the browser closes.
+      session.removeItem(MOCK_AUTH_KEY);
+      storage.removeItem(MOCK_AUTH_KEY);
+      writeJson(body.remember ? storage : session, MOCK_AUTH_KEY, {
+        email,
+        expiresAt: body.remember ? now() + REMEMBER_MS : null,
+      } satisfies AuthCookie);
       return view(account);
     },
 
@@ -134,6 +155,22 @@ export function createMockAccountService(
       await delay(latencyMs);
       checkEmail(body.email);
       // Nothing to send in the mock; the answer never says whether the email exists.
+    },
+
+    async me() {
+      await delay(latencyMs);
+      const cookie =
+        readJson<AuthCookie>(session, MOCK_AUTH_KEY) ??
+        readJson<AuthCookie>(storage, MOCK_AUTH_KEY);
+      if (!cookie || (cookie.expiresAt !== null && cookie.expiresAt <= now())) return null;
+      const account = accounts()[cookie.email];
+      return account ? view(account) : null;
+    },
+
+    async logout() {
+      await delay(latencyMs);
+      session.removeItem(MOCK_AUTH_KEY);
+      storage.removeItem(MOCK_AUTH_KEY);
     },
   };
 }

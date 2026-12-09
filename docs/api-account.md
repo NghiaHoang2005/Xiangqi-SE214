@@ -48,6 +48,16 @@ lock does not reveal whether an account exists.
 The web app calls these without `withSession`: here `ACCESS_DENIED` means wrong credentials,
 not an expired guest session.
 
+## `GET /api/auth/me`
+
+The account of the current cookies: `200 AccountView`, or `200 null` when nobody is signed in
+or the login expired (not an error: a guest is normal). The web app calls it once when it
+starts, so a remembered login survives a reload.
+
+## `POST /api/auth/logout`
+
+Revokes the refresh token and clears both cookies; `204`. Calling it signed out is harmless.
+
 ## `POST /api/auth/password-reset`
 
 Body `PasswordResetRequest { email }`. Answers `202` (no body) whether or not the email has an

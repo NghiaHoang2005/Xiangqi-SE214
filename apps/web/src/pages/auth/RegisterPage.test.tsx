@@ -97,6 +97,8 @@ describe('RegisterPage (US-38)', () => {
       ),
       login: vi.fn(),
       requestPasswordReset: vi.fn(),
+      me: vi.fn(),
+      logout: vi.fn(),
     };
     renderPage(service);
     fill(/^Địa chỉ Email/, 'a@b.vn');

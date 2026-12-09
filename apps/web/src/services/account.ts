@@ -16,6 +16,9 @@ export interface AccountService {
   login(body: LoginRequest): Promise<AccountView>;
   /** Always resolves the same way whether the email exists or not. */
   requestPasswordReset(body: PasswordResetRequest): Promise<void>;
+  /** The account of the current cookies, or null (no login, or it expired). */
+  me(): Promise<AccountView | null>;
+  logout(): Promise<void>;
 }
 
 const post = <T>(path: string, body: unknown) =>
@@ -25,6 +28,8 @@ const realAccount: AccountService = {
   register: (body) => post('/auth/register', body),
   login: (body) => post('/auth/login', body),
   requestPasswordReset: (body) => post('/auth/password-reset', body),
+  me: () => apiFetch<AccountView | null>('/auth/me'),
+  logout: () => post('/auth/logout', {}),
 };
 
 let current: Promise<AccountService> | null = null;

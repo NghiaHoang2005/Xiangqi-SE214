@@ -4,12 +4,15 @@ import { createMockAccountService, MOCK_ACCOUNTS_KEY } from './account';
 import { createMemoryStorage } from './util';
 
 let storage = createMemoryStorage();
+let session = createMemoryStorage();
 let t = Date.parse('2026-12-09T12:00:00Z');
-const service = () => createMockAccountService({ storage, latencyMs: 0, now: () => t });
+const service = () =>
+  createMockAccountService({ storage, sessionStorage: session, latencyMs: 0, now: () => t });
 const PASSWORD = 'mat-khau-du-dai';
 
 beforeEach(() => {
   storage = createMemoryStorage();
+  session = createMemoryStorage();
   t = Date.parse('2026-12-09T12:00:00Z');
 });
 
@@ -101,5 +104,30 @@ describe('mock accounts (US-38, US-39)', () => {
     await expect(service().requestPasswordReset({ email: 'bad' })).rejects.toMatchObject({
       error: { code: 'VALIDATION_FAILED' },
     });
+  });
+
+  it('keeps the login 30 days with remember, only for the browser session without', async () => {
+    const s = service();
+    await s.register({ email: 'a@b.vn', password: PASSWORD });
+    expect(await s.me()).toBeNull();
+
+    await s.login({ email: 'a@b.vn', password: PASSWORD, remember: false });
+    expect((await s.me())?.email).toBe('a@b.vn');
+    session = createMemoryStorage(); // browser closed
+    expect(await service().me()).toBeNull();
+
+    await service().login({ email: 'a@b.vn', password: PASSWORD, remember: true });
+    session = createMemoryStorage();
+    expect((await service().me())?.email).toBe('a@b.vn');
+    t += 30 * 24 * 60 * 60_000;
+    expect(await service().me()).toBeNull();
+  });
+
+  it('logs out', async () => {
+    const s = service();
+    await s.register({ email: 'a@b.vn', password: PASSWORD });
+    await s.login({ email: 'a@b.vn', password: PASSWORD, remember: true });
+    await s.logout();
+    expect(await s.me()).toBeNull();
   });
 });
