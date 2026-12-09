@@ -1414,6 +1414,33 @@ a:focus-visible {
   pointer-events: none;
 }
 
+/* Finished match: the board is locked (US-25, FR-19) */
+.match-board-card.is-locked .xiangqi-board-container {
+  opacity: 0.88;
+}
+
+.match-board-card.is-locked .board-piece-token,
+.match-board-card.is-locked circle[data-testid^='square-'] {
+  cursor: default;
+}
+
+.match-result-card {
+  border-left: 4px solid var(--accent);
+}
+
+.result-dialog-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+}
+
+.result-dialog-note {
+  margin: 0;
+  font-size: 13px;
+}
+
 /* Desktop sidebar */
 .match-sidebar {
   display: flex;
