@@ -51,7 +51,10 @@ describe('router', () => {
     [paths.leaderboard, 'Bảng xếp hạng'],
   ])('renders %s', (path, heading) => {
     renderAt(path);
-    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeTruthy();
+    // Prefix match: a page may extend its title (e.g. "Lịch sử ván đấu").
+    expect(
+      screen.getByRole('heading', { level: 1, name: (name) => name.startsWith(heading) }),
+    ).toBeTruthy();
   });
 
   it('shows a not-found page for unknown paths', () => {

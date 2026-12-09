@@ -26,13 +26,7 @@ export const HistoryPage = () => (
   />
 );
 
-export const ReplayPage = () => (
-  <PlaceholderPage
-    title="Xem lại ván"
-    description="Tua lại ván theo từng nước, bàn chỉ đọc."
-    story="US-36"
-  />
-);
+export { ReplayPage } from './replay/ReplayPage';
 
 export const LoginPage = () => (
   <PlaceholderPage
