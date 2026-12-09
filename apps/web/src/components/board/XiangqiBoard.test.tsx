@@ -214,4 +214,34 @@ describe('XiangqiBoard', () => {
     expect(arriving!.style.getPropertyValue('--move-dx')).toBe('39px');
     expect(arriving!.style.getPropertyValue('--move-dy')).toBe('-78px');
   });
+
+  it('highlights only the checked side General and exposes check in accessible labels (US-24)', () => {
+    const { container, rerender } = render(<XiangqiBoard turn="RED" inCheck orientation="RED" />);
+
+    expect(
+      screen.getByRole('region', {
+        name: 'Bàn cờ tướng 9×10, góc nhìn phe Đỏ, lượt: Phe Đỏ, đang bị chiếu',
+      }),
+    ).toBeTruthy();
+    expect(container.querySelector('.xiangqi-board-container')?.getAttribute('data-in-check')).toBe(
+      'true',
+    );
+
+    const redGeneral = screen.getByRole('img', {
+      name: 'Tướng Đỏ tại cột 5, hàng 1, đang bị chiếu',
+    });
+    expect(redGeneral.getAttribute('data-in-check')).toBe('true');
+    expect(redGeneral.querySelector('.piece-check-halo')).not.toBeNull();
+
+    const blackGeneral = screen.getByRole('img', { name: 'Tướng Đen tại cột 5, hàng 10' });
+    expect(blackGeneral.getAttribute('data-in-check')).toBeNull();
+
+    rerender(<XiangqiBoard turn="RED" inCheck={false} orientation="RED" />);
+    expect(container.querySelector('.piece-check-halo')).toBeNull();
+    expect(
+      screen.getByRole('region', {
+        name: 'Bàn cờ tướng 9×10, góc nhìn phe Đỏ, lượt: Phe Đỏ',
+      }),
+    ).toBeTruthy();
+  });
 });

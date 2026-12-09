@@ -958,6 +958,14 @@ a:focus-visible {
   box-shadow: var(--shadow-sm);
 }
 
+.turn-bar.is-check {
+  /* Shift left padding from 16px to 13px so the 4px accent border adds no horizontal shift. */
+  padding-left: 13px;
+  border-color: var(--danger);
+  border-left-width: 4px;
+  background: #fff9f8;
+}
+
 .turn-back-btn,
 .turn-mob-conn-dot,
 .turn-room-prefix-hidden {
@@ -1018,6 +1026,42 @@ a:focus-visible {
   background: #ecece8;
   color: #1a1c1b;
   border-color: var(--line);
+}
+
+.turn-status-pill.is-finished {
+  background: var(--surface-muted);
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+.turn-status-pill.is-check,
+.turn-status-pill.is-checkmate {
+  background: var(--danger-bg);
+  color: var(--danger-strong);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+
+.turn-check-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--danger-strong);
+}
+
+.turn-check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
 }
 
 .turn-status-dot {
@@ -1339,8 +1383,23 @@ a:focus-visible {
   }
 }
 
+.piece-check-halo {
+  animation: piece-check-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes piece-check-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .board-piece-arrive {
+  .board-piece-arrive,
+  .piece-check-halo {
     animation: none;
   }
 }
@@ -1530,10 +1589,19 @@ a:focus-visible {
     box-shadow: none;
     margin: -8px -10px 0;
   }
+  .turn-bar.is-check {
+    padding-left: 8px;
+    border-bottom: 2px solid var(--danger);
+    background: var(--danger-bg);
+  }
   .turn-status-pill {
     padding: 3px 10px;
     font-size: 12px;
     white-space: nowrap;
+  }
+  .turn-status-pill.is-check,
+  .turn-status-pill.is-checkmate {
+    background: var(--surface);
   }
   .match-board-card {
     padding: var(--space-2);
