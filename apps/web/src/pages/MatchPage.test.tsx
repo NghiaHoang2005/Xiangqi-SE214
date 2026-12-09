@@ -631,14 +631,169 @@ describe('MatchPage', () => {
     expect(screen.queryByText('Đối thủ đã kết nối lại')).toBeNull();
   });
 
-  it('disables draw and resign until those features exist', async () => {
+  it('sends a draw offer and waits for the answer (US-27)', async () => {
     const { red, matchId } = await startMatch();
+    const offerDraw = vi.spyOn(red.match, 'offerDraw');
     await openAs(red, matchId);
 
-    for (const name of ['Cầu hòa', 'Đầu hàng']) {
-      for (const button of screen.getAllByRole('button', { name })) {
-        expect((button as HTMLButtonElement).disabled).toBe(true);
-      }
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!);
+    await screen.findByText('Đã gửi lời mời hòa');
+    expect(offerDraw).toHaveBeenCalledTimes(1);
+    // One open offer at a time (UC-09 E1).
+    for (const button of screen.getAllByRole('button', { name: 'Đã mời hòa' })) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
+  it('shows the opponent offer and ends the match as a draw on Đồng ý hòa', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(black, matchId);
+
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    const dialog = await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đồng ý hòa' }));
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog', { name: 'Đối thủ đề nghị hòa' })).toBeNull();
+    // Only the result screen of SCRUM-172 is left open.
+    expect(screen.getByRole('dialog', { name: 'Ván đấu hòa' })).toBeTruthy();
+    expect((await red.match.joinMatch(matchId)).result).toEqual({
+      winner: null,
+      endReason: 'DRAW_AGREEMENT',
+    });
+  });
+
+  it('does not decline on a stray Esc or tap outside, and closes when a move voids the offer', async () => {
+    const { red, black, matchId } = await startMatch();
+    const answerDraw = vi.spyOn(black.match, 'answerDraw');
+    await openAs(black, matchId);
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+
+    const backdrop = document.querySelector('.dialog-backdrop')!;
+    fireEvent.keyDown(backdrop, { key: 'Escape' });
+    fireEvent.click(backdrop);
+    expect(answerDraw).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Đối thủ đề nghị hòa' })).toBeTruthy();
+
+    // FR-17: the next committed move voids the offer.
+    await act(async () => {
+      await red.match.submitMove({
+        matchId,
+        moveId: crypto.randomUUID(),
+        version: 0,
+        from: { file: 0, rank: 3 },
+        to: { file: 0, rank: 4 },
+      });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await screen.findByText('Lời mời hòa đã hết hiệu lực');
+  });
+
+  it('keeps the draw offer behind an open resign dialog', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(black, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    await act(async () => {
+      await red.match.offerDraw(matchId, 0);
+    });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hủy' }));
+    await screen.findByRole('dialog', { name: 'Đối thủ đề nghị hòa' });
+  });
+
+  it('tells the offering player when the opponent declines', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!);
+    await screen.findByText('Đã gửi lời mời hòa');
+    const offer = (await red.match.joinMatch(matchId)).drawOffer!;
+    await act(async () => {
+      await black.match.answerDraw(matchId, offer.offerId, 'DECLINE');
+    });
+
+    await screen.findByText('Đối thủ đã từ chối lời mời hòa');
+    expect(screen.getAllByRole('button', { name: 'Cầu hòa' })[0]!.hasAttribute('disabled')).toBe(
+      false,
+    );
+  });
+
+  it('asks before resigning and sends nothing on Hủy (US-26, 9.2)', async () => {
+    const { red, matchId } = await startMatch();
+    const resign = vi.spyOn(red.match, 'resign');
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    // Focus starts on Hủy so a stray Enter or Space does not resign.
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Hủy' }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resign).not.toHaveBeenCalled();
+  });
+
+  it('closes the resign dialog when the match ends another way', async () => {
+    const { red, black, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xin thua' }));
+    await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    await act(async () => {
+      await black.match.resign({ matchId, version: 0 });
+    });
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog', { name: 'Xác nhận đầu hàng' })).toBeNull();
+    // Only the result screen of SCRUM-172 is left open.
+    expect(screen.getByRole('dialog', { name: 'Bạn đã thắng!' })).toBeTruthy();
+  });
+
+  it('keeps the resign dialog open after STALE_STATE so the player confirms again (UC-10)', async () => {
+    const { red, matchId } = await startMatch();
+    const resign = vi
+      .spyOn(red.match, 'resign')
+      .mockRejectedValueOnce(new ApiRequestError({ code: 'STALE_STATE', message: 'stale' }));
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Đầu hàng' })[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đầu hàng' }));
+
+    expect(await screen.findByText(/Đối thủ vừa đi một nước/)).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Xác nhận đầu hàng' })).toBeTruthy();
+    expect(screen.queryByText('Ván đấu đã kết thúc')).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đầu hàng' }));
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(resign).toHaveBeenCalledTimes(2);
+  });
+
+  it('resigns after Đồng ý: the match ends and the board locks', async () => {
+    const { red, black, matchId } = await startMatch();
+    const ended: string[] = [];
+    black.match.onGameEnded(matchId, (e) => ended.push(`${e.winner} ${e.endReason}`));
+    await openAs(red, matchId);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Đầu hàng' })[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Xác nhận đầu hàng' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Đầu hàng' }));
+
+    await screen.findByText('Ván đấu đã kết thúc');
+    expect(screen.queryByRole('dialog', { name: 'Xác nhận đầu hàng' })).toBeNull();
+    // Only the result screen of SCRUM-172 is left open.
+    expect(screen.getByRole('dialog', { name: 'Bạn đã thua' })).toBeTruthy();
+    expect(ended).toEqual(['BLACK RESIGN']);
+    for (const button of screen.getAllByRole('button', { name: /Đầu hàng|Xin thua/ })) {
+      expect((button as HTMLButtonElement).disabled).toBe(true);
     }
   });
 

@@ -6,6 +6,8 @@ import {
   MOVE_REJECTION_CODES,
   squareToIndex,
   type ConnectionStatePayload,
+  type DrawAnswer,
+  type DrawOfferPayload,
   type GameEndedPayload,
   type GameMode,
   type MatchSnapshot,
@@ -32,7 +34,7 @@ import {
   stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
-import { Button, useOptionalToast, type ToastItem } from '../components/ui';
+import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
 import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { ResultDialog } from '../components/match/ResultDialog';
@@ -94,6 +96,41 @@ function moveFailureToast(err: unknown): Omit<ToastItem, 'id'> {
   };
 }
 
+function drawFailureToast(err: unknown): Omit<ToastItem, 'id'> {
+  const code = errorCodeOf(err);
+  const message =
+    code === ErrorCode.DRAW_OFFER_PENDING || code === ErrorCode.GAME_FINISHED
+      ? ERROR_VIEWS[code].message
+      : code === ErrorCode.STALE_STATE
+        ? 'Bàn cờ vừa có nước đi mới. Hãy mời hòa lại nếu bạn vẫn muốn.'
+        : code === ErrorCode.NOT_FOUND
+          ? 'Lời mời hòa không còn hiệu lực.'
+          : 'Không gửi được. Vui lòng kiểm tra kết nối rồi thử lại.';
+  return { title: 'Cầu hòa chưa thực hiện được', message, variant: 'error' };
+}
+
+function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
+  const code = errorCodeOf(err);
+  if (code === ErrorCode.GAME_FINISHED) {
+    return {
+      title: 'Không thể đầu hàng',
+      message: 'Ván đấu đã kết thúc trước đó.',
+      variant: 'error',
+    };
+  }
+  if (code === ErrorCode.STALE_STATE) {
+    return {
+      title: 'Bàn cờ vừa thay đổi',
+      message: 'Đối thủ vừa đi một nước. Bấm Đầu hàng lần nữa nếu bạn vẫn muốn đầu hàng.',
+      variant: 'warning',
+    };
+  }
+  return {
+    title: 'Chưa gửi được yêu cầu đầu hàng',
+    message: 'Vui lòng kiểm tra kết nối rồi thử lại.',
+    variant: 'error',
+  };
+}
 const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
@@ -155,6 +192,11 @@ export function MatchPage() {
   const [resultOpen, setResultOpen] = useState(true);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [reconnectDeadlines, setReconnectDeadlines] = useState<Partial<Record<Side, string>>>({});
+  // The open draw offer of this match (UC-09); null when none is open.
+  const [drawOffer, setDrawOffer] = useState<DrawOfferPayload | null>(null);
+  const [drawBusy, setDrawBusy] = useState(false);
+  const [confirmResign, setConfirmResign] = useState(false);
+  const [resigning, setResigning] = useState(false);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -185,8 +227,34 @@ export function MatchPage() {
         return;
       }
       commit(applyGameEnded(current, end));
+      setDrawOffer(null);
     },
     [commit],
+  );
+
+  const acceptDrawOffer = useCallback(
+    (offer: DrawOfferPayload) => {
+      if (offer.status === 'OPEN') {
+        setDrawOffer(offer);
+        return;
+      }
+      setDrawOffer((open) => (open?.offerId === offer.offerId ? null : open));
+      const mine = matchRef.current && sideOf(matchRef.current, guestId) === offer.offeredBy;
+      if (offer.status === 'DECLINED' && mine) {
+        toast?.show({
+          title: 'Đối thủ đã từ chối lời mời hòa',
+          message: 'Ván đấu tiếp tục.',
+          variant: 'info',
+        });
+      } else if (offer.status === 'EXPIRED') {
+        toast?.show({
+          title: 'Lời mời hòa đã hết hiệu lực',
+          message: 'Một nước đi mới đã được thực hiện trước khi có câu trả lời.',
+          variant: 'info',
+        });
+      }
+    },
+    [guestId, toast],
   );
 
   const acceptSnapshot = useCallback(
@@ -199,6 +267,7 @@ export function MatchPage() {
       }
       setFailure(null);
       commit(next);
+      setDrawOffer(snapshot.drawOffer?.status === 'OPEN' ? snapshot.drawOffer : null);
       const earlyMove = earlyMoveRef.current;
       const earlyEnd = earlyEndRef.current;
       earlyMoveRef.current = null;
@@ -246,12 +315,22 @@ export function MatchPage() {
     const offMove = service.onMoveAccepted(matchId, acceptMove);
     const offEnd = service.onGameEnded(matchId, acceptGameEnded);
     const offConnection = service.onConnectionState(matchId, acceptConnectionState);
+    const offDraw = service.onDrawOffer(matchId, acceptDrawOffer);
     return () => {
       offMove();
       offEnd();
       offConnection();
+      offDraw();
     };
-  }, [matchId, sessionReady, connected, acceptMove, acceptGameEnded, acceptConnectionState]);
+  }, [
+    matchId,
+    sessionReady,
+    connected,
+    acceptMove,
+    acceptGameEnded,
+    acceptConnectionState,
+    acceptDrawOffer,
+  ]);
 
   // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
   // `connected` turns true (docs/api-contract.md §6), and after a hash mismatch (NFR-06).
@@ -322,6 +401,66 @@ export function MatchPage() {
       toast?.show(moveFailureToast(err));
     } finally {
       setPending(null);
+    }
+  }
+
+  // UC-09: sent at once, no confirmation; the opponent decides.
+  async function offerDraw() {
+    if (!match) return;
+    setDrawBusy(true);
+    try {
+      const offer = await withSession(() => getServices().match.offerDraw(matchId, match.version));
+      // A move committed before this Ack arrived already voided the offer (FR-17): keep it closed.
+      if (offer.version >= (matchRef.current?.version ?? 0)) {
+        setDrawOffer((open) => open ?? offer);
+      }
+      toast?.show({
+        title: 'Đã gửi lời mời hòa',
+        message: 'Chờ đối thủ trả lời. Lời mời hết hiệu lực khi có nước đi mới.',
+        variant: 'success',
+      });
+    } catch (err: unknown) {
+      toast?.show(drawFailureToast(err));
+      // The offer was for an older position; load the new one before the player tries again.
+      if (errorCodeOf(err) === ErrorCode.STALE_STATE) resync();
+    } finally {
+      setDrawBusy(false);
+    }
+  }
+
+  async function answerDraw(offerId: string, action: DrawAnswer) {
+    setDrawBusy(true);
+    try {
+      const answered = await withSession(() =>
+        getServices().match.answerDraw(matchId, offerId, action),
+      );
+      acceptDrawOffer(answered);
+    } catch (err: unknown) {
+      setDrawOffer(null);
+      toast?.show(drawFailureToast(err));
+      resync();
+    } finally {
+      setDrawBusy(false);
+    }
+  }
+
+  // UC-10: Resign is sent only from the dialog's confirm button, never from the first click.
+  async function resign() {
+    if (!match) return;
+    setResigning(true);
+    try {
+      acceptGameEnded(
+        await withSession(() => getServices().match.resign({ matchId, version: match.version })),
+      );
+      setConfirmResign(false);
+    } catch (err: unknown) {
+      toast?.show(resignFailureToast(err));
+      resync();
+      // UC-10: a STALE_STATE resigned nothing; the dialog stays so the player confirms again on
+      // the new board. It still closes by itself if the resync shows the match has ended.
+      if (errorCodeOf(err) !== ErrorCode.STALE_STATE) setConfirmResign(false);
+    } finally {
+      setResigning(false);
     }
   }
 
@@ -405,6 +544,17 @@ export function MatchPage() {
 
   const opponentDeadline =
     isLive && mySide ? (reconnectDeadlines[otherSide(mySide)] ?? null) : null;
+
+  const live = match.status === 'IN_PROGRESS';
+  // UC-09 E2 / BR-23: no draw offers against the computer; one open offer at a time (E1).
+  const canOfferDraw = live && mySide !== null && match.mode !== 'PVE' && !drawOffer && !drawBusy;
+  const myOfferOpen = live && drawOffer !== null && drawOffer.offeredBy === mySide;
+  const incomingOffer =
+    live && mySide !== null && drawOffer !== null && drawOffer.offeredBy !== mySide
+      ? drawOffer
+      : null;
+  const drawLabel = myOfferOpen ? 'Đã mời hòa' : 'Cầu hòa';
+  const canResign = match.status === 'IN_PROGRESS' && mySide !== null;
 
   return (
     <div className="match-page">
@@ -497,12 +647,23 @@ export function MatchPage() {
             {match.ply === 0 && <p className="muted match-side-empty">Chưa có nước đi nào.</p>}
           </section>
 
-          {/* Draw offer and resign are later stories; disabled until then. */}
           <div className="match-actions-row">
-            <Button variant="secondary" size="md" className="match-action-btn" disabled>
-              Cầu hòa
+            <Button
+              variant="secondary"
+              size="md"
+              className="match-action-btn"
+              disabled={!canOfferDraw}
+              onClick={() => void offerDraw()}
+            >
+              {drawLabel}
             </Button>
-            <Button variant="danger" size="md" className="match-action-btn" disabled>
+            <Button
+              variant="danger"
+              size="md"
+              className="match-action-btn"
+              disabled={!canResign}
+              onClick={() => setConfirmResign(true)}
+            >
               Đầu hàng
             </Button>
           </div>
@@ -514,11 +675,21 @@ export function MatchPage() {
       </div>
 
       <div className="match-mobile-actions" role="group" aria-label="Thao tác trận đấu">
-        <button type="button" className="match-mob-btn" disabled>
-          Cầu hòa
+        <button
+          type="button"
+          className="match-mob-btn"
+          disabled={!canOfferDraw}
+          onClick={() => void offerDraw()}
+        >
+          {drawLabel}
         </button>
-        <button type="button" className="match-mob-btn is-danger" disabled>
-          Đầu hàng
+        <button
+          type="button"
+          className="match-mob-btn is-danger"
+          disabled={!canResign}
+          onClick={() => setConfirmResign(true)}
+        >
+          Xin thua
         </button>
         <button type="button" className="match-mob-btn" onClick={flipBoard}>
           Đảo góc nhìn
@@ -539,6 +710,75 @@ export function MatchPage() {
           onHome={() => navigate(paths.home)}
         />
       )}
+
+      <Dialog
+        // Not over the resign dialog; a stray tap outside or Esc must not decline (only the buttons).
+        open={incomingOffer !== null && !confirmResign}
+        dismissible={false}
+        onClose={() => {}}
+        icon="½"
+        title="Đối thủ đề nghị hòa"
+        description="Nếu bạn đồng ý, ván đấu kết thúc với kết quả hòa. Từ chối thì ván đấu tiếp tục."
+        footer={
+          incomingOffer && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                className="dialog-cancel-btn"
+                data-autofocus
+                disabled={drawBusy}
+                onClick={() => void answerDraw(incomingOffer.offerId, 'DECLINE')}
+              >
+                Từ chối
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                loading={drawBusy}
+                disabled={drawBusy}
+                onClick={() => void answerDraw(incomingOffer.offerId, 'ACCEPT')}
+              >
+                Đồng ý hòa
+              </Button>
+            </>
+          )
+        }
+      />
+
+      <Dialog
+        // Closes by itself when the match ends some other way (opponent resigned, flag fell).
+        open={confirmResign && canResign}
+        onClose={() => {
+          if (!resigning) setConfirmResign(false);
+        }}
+        icon="⚠"
+        title="Xác nhận đầu hàng"
+        description="Bạn có chắc chắn muốn đầu hàng? Ván đấu sẽ kết thúc ngay và bạn bị tính là thua. Không thể hoàn tác quyết định này."
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              className="dialog-cancel-btn"
+              data-autofocus
+              disabled={resigning}
+              onClick={() => setConfirmResign(false)}
+            >
+              Hủy
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              loading={resigning}
+              disabled={resigning}
+              onClick={() => void resign()}
+            >
+              Đầu hàng
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }
