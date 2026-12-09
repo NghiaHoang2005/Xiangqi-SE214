@@ -179,6 +179,8 @@ model Match {
   /// Null while in progress or on a draw.
   winner       Side?
   endReason    EndReason?    @map("end_reason")
+  drawOfferId  String?       @map("draw_offer_id") @db.Uuid
+  drawOfferedBy Side?        @map("draw_offered_by")
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   /// Used by the 30-day retention job (BR-20).
   endedAt      DateTime?     @map("ended_at") @db.Timestamptz(3)

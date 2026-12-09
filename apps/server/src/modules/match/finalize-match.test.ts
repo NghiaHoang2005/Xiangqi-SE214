@@ -16,12 +16,14 @@ const start = new Date('2026-12-03T03:00:00Z');
 function fixture() {
   const match = {
     matchId: randomUUID(),
+    mode: 'PVP',
     status: 'IN_PROGRESS',
     version: 4,
     turn: 'RED',
     redGuestId: 'red',
     blackGuestId: 'black',
     clocks: { redMs: 600000, blackMs: 590000, turnStartedAt: start.toISOString() },
+    timeControl: { initialMinutes: 10, incrementSeconds: 0 },
     winner: null,
     endReason: null,
     endedAt: null,
@@ -31,7 +33,9 @@ function fixture() {
     Object.assign(match, {
       ...data,
       version:
-        typeof data.version === 'number' ? data.version : match.version + data.version.increment,
+        typeof data.version === 'number'
+          ? data.version
+          : match.version + (data.version?.increment ?? 0),
     });
     return { ...match };
   });
@@ -39,6 +43,17 @@ function fixture() {
     $queryRaw: vi.fn().mockResolvedValue([{ match_id: match.matchId }]),
     match: { findUniqueOrThrow: vi.fn(async () => ({ ...match })), update },
     roomSeat: { findMany: vi.fn().mockResolvedValue([]) },
+    guestSession: {
+      findMany: vi.fn().mockResolvedValue([
+        { guestId: 'red', nickname: null },
+        { guestId: 'black', nickname: null },
+      ]),
+    },
+    move: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockResolvedValue(null),
+      create: vi.fn(async ({ data }) => data),
+    },
   };
   const transaction = vi.fn(async (work) => work(tx));
   const clock = new ClockService();
@@ -54,6 +69,63 @@ function fixture() {
 }
 
 describe('Finalize match', () => {
+  it('allows one draw offer and only the opponent can accept it', async () => {
+    const f = fixture();
+    const request = { matchId: f.match.matchId, version: f.match.version };
+    const offer = await f.service.offerDraw('red', request);
+    expect(offer).toMatchObject({ status: 'OPEN', offeredBy: 'RED', version: 4 });
+    await expect(f.service.offerDraw('black', request)).rejects.toMatchObject({
+      code: 'DRAW_OFFER_PENDING',
+    });
+    const answer = { matchId: request.matchId, offerId: offer.offerId, action: 'ACCEPT' } as const;
+    await expect(f.service.answerDraw('red', answer)).rejects.toMatchObject({
+      code: 'ACCESS_DENIED',
+    });
+    await expect(f.service.answerDraw('black', answer)).resolves.toMatchObject({
+      offer: { status: 'ACCEPTED', version: 5 },
+      ended: { endReason: 'DRAW_AGREEMENT', winner: null },
+    });
+    expect(f.match).toMatchObject({ status: 'FINISHED', drawOfferId: null, drawOfferedBy: null });
+  });
+
+  it('declines an offer without changing the version and rejects draw offers in PVE', async () => {
+    const f = fixture();
+    const request = { matchId: f.match.matchId, version: f.match.version };
+    const { offerId } = await f.service.offerDraw('red', request);
+    await expect(
+      f.service.answerDraw('black', { matchId: request.matchId, offerId, action: 'DECLINE' }),
+    ).resolves.toMatchObject({ offer: { status: 'DECLINED', version: 4 }, ended: null });
+    const second = await f.service.offerDraw('red', request);
+    expect(second.offerId).not.toBe(offerId);
+    f.match.mode = 'PVE';
+    await expect(f.service.offerDraw('red', request)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+    });
+  });
+
+  it('expires an open draw only when a move is committed', async () => {
+    const f = fixture();
+    const request = { matchId: f.match.matchId, version: f.match.version };
+    const { offerId } = await f.service.offerDraw('red', request);
+    const move = {
+      ...request,
+      moveId: randomUUID(),
+      from: { file: 0, rank: 3 },
+      to: { file: 0, rank: 4 },
+    };
+    await expect(f.service.submitMove('black', move)).rejects.toMatchObject({
+      code: 'NOT_YOUR_TURN',
+    });
+    expect(f.match.drawOfferId).toBe(offerId);
+    await expect(f.service.submitMove('red', move)).resolves.toMatchObject({
+      expiredOffer: { offerId, status: 'EXPIRED', version: 5 },
+    });
+    expect(f.match.drawOfferId).toBeNull();
+    await expect(
+      f.service.answerDraw('black', { matchId: request.matchId, offerId, action: 'ACCEPT' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('rechecks persisted seats before forfeiting once', async () => {
     const f = fixture();
     f.match.roomId = 'room';
