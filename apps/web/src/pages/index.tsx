@@ -34,13 +34,7 @@ export const ReplayPage = () => (
   />
 );
 
-export const LoginPage = () => (
-  <PlaceholderPage
-    title="Đăng nhập"
-    description="Đăng nhập hoặc đăng ký bằng email để đấu xếp hạng."
-    story="US-38, US-39"
-  />
-);
+export { LoginPage } from './auth/LoginPage';
 
 export const RankedPage = () => (
   <PlaceholderPage

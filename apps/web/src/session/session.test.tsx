@@ -13,6 +13,8 @@ import {
   withSession,
 } from './bootstrap';
 import { validateNickname } from './NicknameDialog';
+import { setAccountServiceForTests } from '../services/account';
+import { useAccountStore } from '../stores/account';
 import { guestDisplayName, SessionBar } from './SessionBar';
 
 function mockServices(sessionStorage = createMemoryStorage()): Services {
@@ -196,5 +198,23 @@ describe('SessionBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
     await waitFor(() => expect(useSessionStore.getState().status).toBe('ready'));
     expect(bootstrap).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows the signed-in account instead of the guest and logs out (US-39)', async () => {
+    const logout = vi.fn(async () => {});
+    setAccountServiceForTests({
+      register: vi.fn(),
+      login: vi.fn(),
+      requestPasswordReset: vi.fn(),
+      me: vi.fn(),
+      logout,
+    });
+    useAccountStore.setState({ account: { accountId: 'a1', email: 'a@b.vn', elo: 1200 } });
+    render(<SessionBar />);
+    expect(screen.getByText('a@b.vn · 1200 Elo')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Đăng xuất' }));
+    await waitFor(() => expect(useAccountStore.getState().account).toBeNull());
+    expect(logout).toHaveBeenCalledTimes(1);
+    setAccountServiceForTests(null);
   });
 });

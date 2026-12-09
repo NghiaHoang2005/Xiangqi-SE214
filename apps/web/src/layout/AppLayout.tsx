@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { paths } from '../routes';
+import { loadAccountService } from '../services/account';
+import { useAccountStore } from '../stores/account';
 import { ensureSession } from '../session/bootstrap';
 import { SessionBar } from '../session/SessionBar';
 import { ConnectionBadge } from './ConnectionBadge';
@@ -19,6 +21,11 @@ export function AppLayout() {
   // UC-01: every screen needs a guest session; the socket connects once it exists.
   useEffect(() => {
     void ensureSession();
+    // US-39: a remembered login comes back from its cookie; no login is simply null.
+    loadAccountService()
+      .then((s) => s.me())
+      .then((account) => useAccountStore.getState().setAccount(account))
+      .catch(() => {});
   }, []);
 
   return (

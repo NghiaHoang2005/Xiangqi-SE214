@@ -115,6 +115,14 @@ a:focus-visible {
   color: var(--danger);
 }
 
+/* Signed-in account (US-39) */
+.session-bar-account {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nickname-form {
   display: flex;
   flex-direction: column;
