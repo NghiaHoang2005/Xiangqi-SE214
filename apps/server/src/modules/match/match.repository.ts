@@ -101,6 +101,19 @@ export class MatchRepository {
     });
   }
 
+  async disconnectedMatchIds(cutoff: Date): Promise<string[]> {
+    const matches = await this.db.match.findMany({
+      where: {
+        status: 'IN_PROGRESS',
+        room: {
+          seats: { some: { connectionState: 'RECONNECTING', disconnectedAt: { lte: cutoff } } },
+        },
+      },
+      select: { matchId: true },
+    });
+    return matches.map(({ matchId }) => matchId);
+  }
+
   /** Caller holds the row lock. Re-reading under that lock makes stale sweeps harmless. */
   async timeoutLocked(
     tx: Prisma.TransactionClient,

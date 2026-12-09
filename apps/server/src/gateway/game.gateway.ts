@@ -98,6 +98,17 @@ export class GameGateway
           this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
         }
       });
+      const disconnected = await this.matches.expiredDisconnectMatchIds();
+      const forfeits = await Promise.allSettled(
+        disconnected.map((matchId) =>
+          this.inMatchOrder(matchId, () => this.matches.checkDisconnectForfeit(matchId)),
+        ),
+      );
+      forfeits.forEach((result, i) => {
+        if (result.status === 'rejected') {
+          this.logger.warn(`Disconnect forfeit check failed matchId=${disconnected[i]}`);
+        }
+      });
     });
     server.use((client, next) => {
       const token = readGuestSessionToken(client.handshake.headers.cookie);

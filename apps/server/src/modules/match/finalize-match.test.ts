@@ -38,6 +38,7 @@ function fixture() {
   const tx = {
     $queryRaw: vi.fn().mockResolvedValue([{ match_id: match.matchId }]),
     match: { findUniqueOrThrow: vi.fn(async () => ({ ...match })), update },
+    roomSeat: { findMany: vi.fn().mockResolvedValue([]) },
   };
   const transaction = vi.fn(async (work) => work(tx));
   const clock = new ClockService();
@@ -49,10 +50,32 @@ function fixture() {
   const service = new MatchService(repository, clock);
   const published = vi.fn();
   service.endEvents.on('ended', published);
-  return { match, update, transaction, clock, repository, service, published };
+  return { match, update, transaction, clock, repository, service, published, tx };
 }
 
 describe('Finalize match', () => {
+  it('rechecks persisted seats before forfeiting once', async () => {
+    const f = fixture();
+    f.match.roomId = 'room';
+    await f.service.checkDisconnectForfeit(f.match.matchId);
+    expect(f.update).not.toHaveBeenCalled();
+    vi.mocked(f.tx.roomSeat.findMany).mockResolvedValue([{ side: 'RED', guestId: 'red' }]);
+    await f.service.checkDisconnectForfeit(f.match.matchId);
+    await f.service.checkDisconnectForfeit(f.match.matchId);
+    expect(f.match).toMatchObject({ winner: 'BLACK', endReason: 'DISCONNECT_FORFEIT' });
+    expect(f.update).toHaveBeenCalledTimes(1);
+    expect(f.published).toHaveBeenCalledTimes(1);
+    expect(f.tx.roomSeat.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          roomId: 'room',
+          connectionState: 'RECONNECTING',
+          disconnectedAt: { lte: new Date(start.getTime() + 2500 - 600000) },
+        },
+      }),
+    );
+  });
+
   it('authorizes resignation, rejects a stale version and replays only for the resigning seat', async () => {
     const f = fixture();
     const request = { matchId: f.match.matchId, version: f.match.version };
