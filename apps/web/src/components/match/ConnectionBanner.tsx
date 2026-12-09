@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { RECONNECT_GRACE_MS } from '@xiangqi/shared';
 import type { ConnectionStatus } from '../../stores/connection';
+import { useCornerDock } from '../ui/Toast';
 
 const GRACE_MINUTES = RECONNECT_GRACE_MS / 60_000;
 
@@ -90,6 +92,7 @@ export function ConnectionBanner({
   now = Date.now,
 }: ConnectionBannerProps) {
   const time = useTicker(opponentDeadline !== null, now);
+  const dock = useCornerDock();
   // Closing hides a card only until its state changes.
   const [closedStatus, setClosedStatus] = useState<ConnectionStatus | null>(null);
   const [closedDeadline, setClosedDeadline] = useState<string | null>(null);
@@ -104,7 +107,7 @@ export function ConnectionBanner({
   const remaining = opponentDeadline ? Date.parse(opponentDeadline) - time : 0;
   const graceNote = `Bạn có ${GRACE_MINUTES} phút để quay lại ván đấu.`;
 
-  return (
+  const stack = (
     <div className="match-conn-stack" role="status" aria-live="polite">
       {showSelf && (
         <ConnCard
@@ -139,4 +142,6 @@ export function ConnectionBanner({
       )}
     </div>
   );
+  // In the app the cards join the toast dock so the two never overlap; alone (tests), render inline.
+  return dock ? createPortal(stack, dock) : stack;
 }

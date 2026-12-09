@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useEffect } from 'react';
+import { ToastProvider, useToast } from '../ui';
 import { ConnectionBanner } from './ConnectionBanner';
 
 afterEach(() => {
@@ -9,7 +11,38 @@ afterEach(() => {
 
 const noop = () => {};
 
+function ToastOnMount() {
+  const { show } = useToast();
+  useEffect(() => {
+    show({
+      variant: 'error',
+      title: 'Nước đi không được ghi nhận',
+      message: 'Hoàn tác',
+      duration: 0,
+    });
+  }, [show]);
+  return null;
+}
+
 describe('ConnectionBanner', () => {
+  it('joins the toast dock below the toasts instead of floating over them', () => {
+    render(
+      <ToastProvider>
+        <ToastOnMount />
+        <ConnectionBanner status="reconnecting" opponentDeadline={null} onReconnect={noop} />
+      </ToastProvider>,
+    );
+
+    const dock = document.querySelector('.corner-dock');
+    const toasts = dock?.querySelector('.toast-region');
+    const cards = dock?.querySelector('.corner-dock-pinned .match-conn-stack');
+    expect(toasts?.textContent).toMatch(/Nước đi không được ghi nhận/);
+    expect(cards?.textContent).toMatch(/Mất kết nối máy chủ/);
+    // One flex column: toasts first, then the pinned cards closest to the corner.
+    expect(toasts!.compareDocumentPosition(cards!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelectorAll('.match-conn-stack')).toHaveLength(1);
+  });
+
   it('keeps an empty live region while everyone is connected', () => {
     render(<ConnectionBanner status="connected" opponentDeadline={null} onReconnect={noop} />);
 
