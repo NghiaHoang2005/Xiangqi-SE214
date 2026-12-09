@@ -18,13 +18,7 @@ export const AiSetupPage = () => (
 
 export { MatchPage } from './MatchPage';
 
-export const HistoryPage = () => (
-  <PlaceholderPage
-    title="Lịch sử ván"
-    description="Các ván đã chơi trong 30 ngày, theo chế độ và kết quả."
-    story="US-35"
-  />
-);
+export { HistoryPage } from './history/HistoryPage';
 
 export const ReplayPage = () => (
   <PlaceholderPage
