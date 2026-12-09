@@ -16,5 +16,5 @@ export { ErrorNotice } from './ErrorNotice';
 export type { ErrorNoticeProps } from './ErrorNotice';
 export type { DialogProps } from './Dialog';
 
-export { ToastProvider, ToastRegion, useToast, useOptionalToast } from './Toast';
+export { ToastProvider, ToastRegion, useCornerDock, useToast, useOptionalToast } from './Toast';
 export type { ToastItem, ToastVariant } from './Toast';
