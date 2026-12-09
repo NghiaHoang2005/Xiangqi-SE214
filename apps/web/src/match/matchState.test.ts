@@ -5,6 +5,8 @@ import { tryLocalMove } from './clientRules';
 import {
   applyGameEnded,
   applyMoveAccepted,
+  applySnapshot,
+  mergeHistory,
   missingPieces,
   shouldReplaceWith,
   sideOf,
@@ -114,6 +116,77 @@ describe('applyMoveAccepted', () => {
   it('asks for a resync when the hash does not match the board (NFR-06)', () => {
     expect(applyMoveAccepted(start(), cannonMove({ stateHash: 'deadbeef' })).kind).toBe('resync');
     expect(applyMoveAccepted(start(), cannonMove({ fen: 'broken' })).kind).toBe('resync');
+  });
+});
+
+const plies = (moves: readonly MoveAcceptedPayload[]) => moves.map((m) => m.ply);
+const nthMove = (ply: number) => cannonMove({ ply, version: ply, moveId: `move-${ply}` });
+
+describe('mergeHistory', () => {
+  it('deduplicates by ply and keeps only the gap-free run from ply 1', () => {
+    expect(plies(mergeHistory([nthMove(1), nthMove(2)], [nthMove(2), nthMove(3)]))).toEqual([
+      1, 2, 3,
+    ]);
+    expect(plies(mergeHistory([nthMove(1)], [nthMove(3)]))).toEqual([1]);
+    expect(plies(mergeHistory([nthMove(1), nthMove(2)], [], 1))).toEqual([1]);
+  });
+
+  it('records each applied move, so history.length is the JoinMatch cursor', () => {
+    const update = applyMoveAccepted(start(), cannonMove());
+    if (update.kind !== 'applied') throw new Error('expected applied');
+    expect(plies(update.state.history)).toEqual([1]);
+
+    const gap = applyMoveAccepted(start(), cannonMove({ version: 4, ply: 3 }));
+    if (gap.kind !== 'applied') throw new Error('expected applied');
+    expect(gap.state.history).toEqual([]);
+  });
+});
+
+describe('applySnapshot', () => {
+  const position = { lastMove: { from: CANNON_FROM, to: CANNON_TO } };
+
+  it('replaces the board from the snapshot and merges catch-up history without replaying it', () => {
+    const first = applySnapshot(null, { ...snapshot(), history: [] });
+    if (first.kind !== 'replaced') throw new Error('expected replaced');
+
+    const resumed = applySnapshot(first.state, {
+      ...snapshot({ version: 2, ply: 2, ...position, fen: nthMove(2).fen }),
+      history: [nthMove(1), nthMove(2)],
+    });
+
+    expect(resumed.kind).toBe('replaced');
+    if (resumed.kind !== 'replaced') return;
+    expect(resumed.state).toMatchObject({ version: 2, ply: 2, lastMoveIsLive: false });
+    expect(plies(resumed.state.history)).toEqual([1, 2]);
+  });
+
+  it('keeps known history when a rejection snapshot carries none', () => {
+    const update = applyMoveAccepted(start(), nthMove(1));
+    if (update.kind !== 'applied') throw new Error('expected applied');
+
+    const rejected = applySnapshot(update.state, snapshot({ version: 1, ply: 1, ...position }));
+
+    expect(rejected.kind).toBe('replaced');
+    if (rejected.kind === 'replaced') expect(plies(rejected.state.history)).toEqual([1]);
+  });
+
+  it('keeps a newer board but takes the history of a snapshot a live move overtook', () => {
+    const live = applyMoveAccepted(start(), nthMove(1));
+    if (live.kind !== 'applied') throw new Error('expected applied');
+    const ahead = { ...live.state, version: 3, ply: 3, history: [] };
+
+    const update = applySnapshot(ahead, {
+      ...snapshot({ version: 2, ply: 2 }),
+      history: [nthMove(1), nthMove(2)],
+    });
+
+    expect(update.kind).toBe('kept');
+    expect(update.kind !== 'unreadable' && update.state.version).toBe(3);
+    expect(update.kind !== 'unreadable' && plies(update.state.history)).toEqual([1, 2]);
+  });
+
+  it('reports a snapshot whose board cannot be read', () => {
+    expect(applySnapshot(null, snapshot({ fen: 'broken' })).kind).toBe('unreadable');
   });
 });
 

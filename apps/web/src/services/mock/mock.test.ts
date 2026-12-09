@@ -278,6 +278,32 @@ describe('mock match', () => {
     expect((await black.match.joinMatch(matchId)).clocks.blackMs).toBe(599_000);
   });
 
+  it('returns the moves after afterPly as catch-up history (US-29)', async () => {
+    const { red, black, matchId } = await startedMatch();
+    const first = await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    });
+    const second = await black.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 1,
+      from: BLACK_PAWN,
+      to: ahead(BLACK_PAWN, -1),
+    });
+
+    expect((await red.match.joinMatch(matchId)).history).toEqual([first, second]);
+    const resumed = await red.match.joinMatch(matchId, 1);
+    expect(resumed).toMatchObject({ ply: 2, version: 2, fen: second.fen });
+    expect(resumed.history).toEqual([second]);
+    expect((await red.match.joinMatch(matchId, 2)).history).toEqual([]);
+    expect(await errorCode(red.match.joinMatch(matchId, 3))).toBe('VALIDATION_FAILED');
+    expect(await errorCode(red.match.joinMatch(matchId, -1))).toBe('VALIDATION_FAILED');
+  });
+
   it('answers a resent moveId with the first Ack and broadcasts nothing (UC-06 E3)', async () => {
     const { red, matchId } = await startedMatch();
     const move = {

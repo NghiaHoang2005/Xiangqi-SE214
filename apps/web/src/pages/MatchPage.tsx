@@ -10,6 +10,7 @@ import {
   type DrawOfferPayload,
   type GameEndedPayload,
   type GameMode,
+  type JoinMatchResult,
   type MatchSnapshot,
   type MoveAcceptedPayload,
   type Side,
@@ -28,10 +29,9 @@ import { useLiveClocks } from '../match/liveClock';
 import {
   applyGameEnded,
   applyMoveAccepted,
+  applySnapshot,
   missingPieces,
-  shouldReplaceWith,
   sideOf,
-  stateFromSnapshot,
   type MatchState,
 } from '../match/matchState';
 import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
@@ -51,10 +51,12 @@ import { useSessionStore } from '../stores/session';
 
 type MatchFailure = ErrorView;
 
-const UNREADABLE_STATE: MatchFailure = {
+const unreadableState = (): MatchFailure => ({
   message: 'Không đọc được trạng thái ván đấu. Vui lòng thử lại.',
   action: 'retry',
-};
+});
+
+const RESYNC_RETRY_MS = 3_000;
 
 function matchFailure(err: unknown): MatchFailure {
   return errorView(
@@ -134,6 +136,7 @@ function resignFailureToast(err: unknown): Omit<ToastItem, 'id'> {
 const NO_CLOCKS = { redMs: 0, blackMs: 0 };
 
 const SIDE_NAME: Record<Side, string> = { RED: 'Phe Đỏ', BLACK: 'Phe Đen' };
+
 const SEAT_FALLBACK_NAME: Record<Side, string> = { RED: 'Kỳ thủ Đỏ', BLACK: 'Kỳ thủ Đen' };
 
 const MODE_LABEL: Record<GameMode, string> = {
@@ -181,8 +184,8 @@ export function MatchPage() {
 
   const [match, setMatch] = useState<MatchState | null>(null);
   const matchRef = useRef<MatchState | null>(null);
-  // Events that beat the JoinMatch Ack; applied on top of the snapshot.
-  const earlyMoveRef = useRef<MoveAcceptedPayload | null>(null);
+  // Events that beat the first JoinMatch Ack; applied on top of the snapshot.
+  const earlyMovesRef = useRef<MoveAcceptedPayload[]>([]);
   const earlyEndRef = useRef<GameEndedPayload | null>(null);
   const [failure, setFailure] = useState<MatchFailure | null>(null);
   const [syncRound, setSyncRound] = useState(0);
@@ -209,7 +212,7 @@ export function MatchPage() {
     (move: MoveAcceptedPayload) => {
       const current = matchRef.current;
       if (!current || current.matchId !== move.matchId) {
-        if (move.version > (earlyMoveRef.current?.version ?? -1)) earlyMoveRef.current = move;
+        earlyMovesRef.current.push(move);
         return;
       }
       const update = applyMoveAccepted(current, move);
@@ -258,21 +261,22 @@ export function MatchPage() {
   );
 
   const acceptSnapshot = useCallback(
-    (snapshot: MatchSnapshot) => {
-      if (!shouldReplaceWith(matchRef.current, snapshot)) return;
-      const next = stateFromSnapshot(snapshot);
-      if (!next) {
-        setFailure(UNREADABLE_STATE);
+    (snapshot: MatchSnapshot | JoinMatchResult) => {
+      const update = applySnapshot(matchRef.current, snapshot);
+      if (update.kind === 'unreadable') {
+        setFailure(unreadableState());
         return;
       }
+      commit(update.state);
       setFailure(null);
-      commit(next);
+      if (update.kind === 'kept') return;
       setDrawOffer(snapshot.drawOffer?.status === 'OPEN' ? snapshot.drawOffer : null);
-      const earlyMove = earlyMoveRef.current;
+      // applyMoveAccepted drops those at or below the snapshot version.
+      const earlyMoves = earlyMovesRef.current.sort((a, b) => a.version - b.version);
       const earlyEnd = earlyEndRef.current;
-      earlyMoveRef.current = null;
+      earlyMovesRef.current = [];
       earlyEndRef.current = null;
-      if (earlyMove) acceptMove(earlyMove);
+      earlyMoves.forEach(acceptMove);
       if (earlyEnd) acceptGameEnded(earlyEnd);
     },
     [commit, acceptMove, acceptGameEnded],
@@ -337,18 +341,29 @@ export function MatchPage() {
   useEffect(() => {
     if (!sessionReady || !connected) return;
     let active = true;
-    withSession(() => getServices().match.joinMatch(matchId))
-      .then((snapshot) => {
-        if (active) acceptSnapshot(snapshot);
+    const current = matchRef.current;
+    // Catch-up history starts after the moves held locally (US-29); a first load asks for all.
+    const afterPly = current?.matchId === matchId ? current.history.length : undefined;
+    withSession(() => getServices().match.joinMatch(matchId, afterPly))
+      .then((result) => {
+        if (active) acceptSnapshot(result);
       })
       .catch((err: unknown) => {
-        // A failed resync keeps the board already on screen.
-        if (active && matchRef.current?.matchId !== matchId) setFailure(matchFailure(err));
+        if (!active) return;
+        setFailure(matchFailure(err));
       });
     return () => {
       active = false;
     };
   }, [matchId, sessionReady, connected, syncRound, acceptSnapshot]);
+
+  const hasMatch = match !== null;
+  // Until JoinMatch succeeds the socket is not back in the match room, so no live move arrives.
+  useEffect(() => {
+    if (!hasMatch || !connected || failure?.action !== 'retry') return;
+    const timer = setTimeout(resync, RESYNC_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [hasMatch, connected, failure, resync]);
 
   const mySide = match ? sideOf(match, guestId) : null;
   const viewSide = mySide ?? 'RED';
@@ -358,8 +373,15 @@ export function MatchPage() {
   const position = pendingMove?.position ?? match?.position;
   const board = position?.board;
   const turn = position?.turn ?? 'RED';
+  const seatLost = failure !== null && failure.action !== 'retry';
+  // Moves sent offline or on an unsynced board would only fail; wait for the next snapshot.
   const canMove =
-    match !== null && match.status === 'IN_PROGRESS' && !submitting && mySide === turn;
+    match !== null &&
+    match.status === 'IN_PROGRESS' &&
+    connected &&
+    failure === null &&
+    !submitting &&
+    mySide === turn;
   const effectiveSelectedSquare = canMove ? selectedSquare : null;
   // The server turn, not the pending move: the mover clock runs until MoveAccepted arrives.
   const clocks = useLiveClocks(
@@ -486,7 +508,7 @@ export function MatchPage() {
 
   const flipBoard = () => setFlipped((f) => !f);
 
-  if (!match) {
+  if (!match || seatLost) {
     return (
       <section className="page room-join" aria-busy={failure ? undefined : 'true'}>
         <h1>Bàn đấu</h1>
@@ -575,6 +597,12 @@ export function MatchPage() {
         opponentDeadline={opponentDeadline}
         onReconnect={retryConnection}
       />
+
+      {failure && (
+        <p className="match-sync-alert" role="alert">
+          Chưa đồng bộ được ván đấu với máy chủ. Đang thử lại…
+        </p>
+      )}
 
       <div className="match-layout">
         <div
