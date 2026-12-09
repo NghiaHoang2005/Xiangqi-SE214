@@ -1,11 +1,14 @@
 import type {
   ConnectionStatePayload,
+  DrawAnswer,
+  DrawOfferPayload,
   CreateRoomRequest,
   GameEndedPayload,
   GuestSessionView,
   MatchSnapshot,
   MatchStartedPayload,
   MoveAcceptedPayload,
+  ResignRequest,
   RoomView,
   SubmitMoveRequest,
 } from '@xiangqi/shared';
@@ -38,10 +41,17 @@ export interface RoomService {
 }
 
 export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
+export type ResignInput = Omit<ResignRequest, 'requestId'>;
 
 export interface MatchService {
   joinMatch(matchId: string): Promise<MatchSnapshot>;
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;
+  /** UC-09: PVP only; resolves with the open offer. */
+  offerDraw(matchId: string, version: number): Promise<DrawOfferPayload>;
+  answerDraw(matchId: string, offerId: string, action: DrawAnswer): Promise<DrawOfferPayload>;
+  onDrawOffer(matchId: string, listener: (offer: DrawOfferPayload) => void): () => void;
+  /** UC-10: call only after the player confirmed; resolves with the committed result. */
+  resign(input: ResignInput): Promise<GameEndedPayload>;
   onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
   onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
   onConnectionState(matchId: string, listener: (state: ConnectionStatePayload) => void): () => void;

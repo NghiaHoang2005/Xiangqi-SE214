@@ -278,6 +278,30 @@ move still returns its original Ack, preserving the SubmitMove idempotency contr
 Publication remains best effort without an outbox; retries do not republish after a
 commit-to-emit failure. A subsequent snapshot recovers the stored result.
 
+### Resigning — `Resign`
+
+`ResignRequest`: `requestId?, matchId, version`. Ack: the committed `GameEndedPayload`
+(`endReason: RESIGN`, the opponent wins) (UC-10, FR-16). The web app sends it only after the
+player confirms the Đồng ý/Hủy dialog (SRS 9.2). The server must check that the caller holds a
+seat, finalize through `GameGateway.finalizeMatch` (so a clock that already ran out wins, BR-18)
+and broadcast `GameEnded` once. A match that already ended answers `GAME_FINISHED` (E2); a
+repeated `Resign` from the same seat answers the same `GameEndedPayload` without a second event
+(E3). A non-player gets `ACCESS_DENIED` (E1). Server side: SCRUM-174.
+
+### Draw offers — `DrawOffer`, `DrawResponse`
+
+PVP only (UC-09, FR-17, BR-15). `DrawOffer` request: `requestId?, matchId, version`; Ack: the open
+`DrawOfferPayload` `{ matchId, offerId, offeredBy, status, version }`. `DrawResponse` request:
+`requestId?, matchId, offerId, action: ACCEPT | DECLINE`, sent only by the other seat; Ack: the
+closed offer. The server emits `DrawOffer` (same name, server → client) to the match room whenever
+an offer opens (`OPEN`) or closes (`ACCEPTED`, `DECLINED`, `EXPIRED`). Rules: one open offer per
+match (`DRAW_OFFER_PENDING`, E1); a committed move makes it `EXPIRED` (A2); ACCEPT finishes through
+`GameGateway.finalizeMatch` with `DRAW_AGREEMENT`, `winner: null`, then `GameEnded`; a finished
+match answers `GAME_FINISHED`; an answer to an offer that is no longer open answers `NOT_FOUND`;
+the offering seat cannot answer its own offer (`ACCESS_DENIED`); PVE answers `VALIDATION_FAILED`
+(E2, BR-23). `MatchSnapshot.drawOffer` carries the open offer so a reload shows it. Server side:
+SCRUM-176.
+
 ### Mock backend
 
 `pnpm --filter @xiangqi/web dev:mock` plays both seats in two tabs. To try the rollback UI, run
