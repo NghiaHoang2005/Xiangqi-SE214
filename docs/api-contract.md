@@ -59,6 +59,60 @@ Request `CreateRoomRequest = { timeControl, preferredSide }` → Ack `RoomView`.
 Request `JoinRoomRequest = { roomId } | { joinCode }` → Ack `RoomView`.
 The client sends `normalizeJoinCode(input)`.
 
+### Room-code rate limit (SCRUM-226)
+
+- After guest authentication, code-entry attempts share a quota per resolved client
+  IP across sockets, tabs and guest sessions. Successful and unsuccessful attempts count,
+  including malformed/missing codes and mixed code/roomId payloads. Only roomId-only requests
+  bypass this quota; `JoinMatch`/resume is unaffected. RoomService keeps its existing code
+  normalization and validation. Unauthenticated requests still receive `ACCESS_DENIED`.
+- At most 10 attempts pass in the rolling interval `(serverNow - 60_000, serverNow]`.
+  Jira specifies the threshold but not the window algorithm; a rolling window prevents bursts
+  across minute boundaries. The next attempt starts a 900_000 ms block and performs no room
+  lookup/join. Requests during the block do not extend it. At the exact deadline a fresh quota
+  is available.
+- Rejections use the existing Ack: `{ ok: false, requestId, error: { code: 'RATE_LIMITED',
+  message, requestId, details: { retryAfterMs } } }`. `retryAfterMs` is the remaining block
+  duration computed at rejection using the server clock, not a client timestamp or a promise
+  of admission after the wait. No room existence, IP or token is included.
+- Direct mode (default): `TRUSTED_PROXY_CIDRS` is empty. Only Socket.IO's transport
+  `conn.remoteAddress` is used; forwarding headers from untrusted peers are ignored.
+  Payload addresses and headers other than `X-Forwarded-For` never select the quota.
+- Proxy mode: set `TRUSTED_PROXY_CIDRS` on the **server** to comma-separated, explicit IPv4/IPv6
+  addresses or CIDRs. Configuration is validated at gateway construction; invalid entries,
+  aliases, empty entries and `/0` ranges fail startup without echoing the values. No implicit
+  trust of private networks, loopback, hop counts or all proxies is enabled. IPv4-mapped IPv6
+  and equivalent IPv6 spellings are canonicalized for both trust matching and quota keys.
+- If the transport peer is trusted, walk `X-Forwarded-For` right-to-left from that peer and
+  stop at the first untrusted address. A client-supplied prefix before that boundary is ignored.
+  A missing, malformed, duplicate-array, oversized (over 2048 characters) or excessive-hop
+  (over 16 addresses) header falls back to the transport peer; invalid hops are never skipped.
+  Header values must be bare IP literals, without ports, brackets or zone identifiers.
+- The repository's nginx and Vite are **direct client ingresses**: both replace incoming
+  `X-Forwarded-For` with their observed transport client IP for HTTP and WebSocket requests.
+  They do not preserve client-supplied chains. If an additional upstream ingress is introduced,
+  its trust and header-sanitization policy must be configured explicitly; do not blindly switch
+  to the first forwarded address or append arbitrary client headers.
+- Local Vite: set `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128` in the repo-root `.env`, then
+  restart the backend. Vite connects to `localhost:3000`; both loopback families are covered.
+  This trusts local processes as proxies: use only on a development machine where those
+  processes are trusted. It does not make arbitrary remote peers trusted.
+- Docker: Compose passes `TRUSTED_PROXY_CIDRS` to the server, empty by default. An operator
+  must supply the actual nginx-to-server peer address(es), e.g. the web container address
+  inspected on the Compose network, with `/32` or `/128`. Verify the address in the running
+  topology and reconfigure/restart the server when it changes; no dynamic container IP is
+  hard-coded here. A dedicated, access-controlled ingress-only subnet may instead be explicitly
+  allowed as a CIDR, but every member of that subnet can then assert client identities.
+  Do not trust the whole default Docker network or a published-port/NAT peer merely because it
+  is private: direct callers sharing a trusted NAT peer could otherwise spoof headers.
+  Until the correct trust list and ingress isolation are configured, proxy clients still
+  share the peer quota. These changes do not configure deployment networking or TLS.
+- State is local to one gateway process. Restart clears it; replicas have independent quotas.
+  Enforcing a global quota across replicas would require shared storage. Each IP stores at
+  most 10 timestamps or one block deadline. The existing 30-second maintenance timer removes
+  idle entries after their final timestamp ages out, and blocked entries after expiry.
+  There are no per-IP timers; expired blocks also reset lazily on the next request.
+
 | Case                            | Result                                                 |
 | ------------------------------- | ------------------------------------------------------ |
 | Unknown room / code             | `ROOM_NOT_FOUND`                                       |

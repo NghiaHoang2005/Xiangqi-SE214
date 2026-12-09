@@ -25,6 +25,7 @@
     "@prisma/client": "6.19.3",
     "@xiangqi/rules": "workspace:*",
     "@xiangqi/shared": "workspace:*",
+    "ipaddr.js": "1.9.1",
     "prisma": "6.19.3",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
