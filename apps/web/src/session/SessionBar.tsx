@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button } from '../components/ui';
+import { Button, useOptionalToast } from '../components/ui';
+import { loadAccountService } from '../services/account';
+import { useAccountStore } from '../stores/account';
 import type { GuestSession } from '../services';
 import { useSessionStore } from '../stores/session';
 import { ensureSession } from './bootstrap';
@@ -10,9 +12,41 @@ export function guestDisplayName(session: Pick<GuestSession, 'guestId' | 'nickna
   return session.nickname ?? `Khách ${session.guestId.replace(/-/g, '').slice(0, 4).toUpperCase()}`;
 }
 
-/** Header item for the guest session: loading, error + retry, or the name (click to edit). */
+/** Signed-in account (US-39): email, Elo and a way out. */
+function AccountBar() {
+  const account = useAccountStore((s) => s.account)!;
+  const toast = useOptionalToast();
+  const [busy, setBusy] = useState(false);
+
+  async function logout() {
+    setBusy(true);
+    try {
+      await (await loadAccountService()).logout();
+      useAccountStore.getState().setAccount(null);
+      toast?.show({ variant: 'info', message: 'Đã đăng xuất. Bạn đang chơi với tư cách Khách.' });
+    } catch {
+      toast?.show({ variant: 'error', message: 'Không đăng xuất được. Vui lòng thử lại.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <span className="session-bar">
+      <span className="session-bar-account" title={account.email}>
+        {account.email} · {account.elo} Elo
+      </span>
+      <Button variant="secondary" size="sm" onClick={() => void logout()} disabled={busy}>
+        Đăng xuất
+      </Button>
+    </span>
+  );
+}
+
+/** Header item: the signed-in account, else the guest session (loading, error + retry, name). */
 export function SessionBar() {
   const { status, session } = useSessionStore();
+  const signedIn = useAccountStore((s) => s.account !== null);
   const [editing, setEditing] = useState(false);
   const prompted = useRef(false);
 
@@ -23,6 +57,8 @@ export function SessionBar() {
       setEditing(true);
     }
   }, [session]);
+
+  if (signedIn) return <AccountBar />;
 
   if (status === 'idle' || status === 'loading') {
     return <span className="session-bar muted">Đang tạo phiên khách…</span>;
