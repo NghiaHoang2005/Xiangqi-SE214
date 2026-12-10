@@ -31,7 +31,7 @@ const FEATURES = [
   {
     icon: <IconScroll size={18} />,
     title: 'Lưu trữ & Xem lại 30 ngày',
-    text: 'Xem lại kỳ phổ và tra cứu các biến thế trong ván đấu.'
+    text: 'Xem lại kỳ phổ và tra cứu các biến thế trong ván đấu.',
   },
   {
     icon: <IconTrophy size={18} />,
