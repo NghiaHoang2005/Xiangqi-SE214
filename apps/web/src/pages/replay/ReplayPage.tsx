@@ -1,5 +1,12 @@
 import { parseFen, toFen } from '@xiangqi/rules';
-import type { GameMode, ReplayPlayer, ReplayView, Side, TimeControl } from '@xiangqi/shared';
+import {
+  toIccsPgn,
+  type GameMode,
+  type ReplayPlayer,
+  type ReplayView,
+  type Side,
+  type TimeControl,
+} from '@xiangqi/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { XiangqiBoard } from '../../components/board';
@@ -77,26 +84,18 @@ function signed(n: number): string {
   return n > 0 ? `+${n}` : String(n);
 }
 
-const square = (s: { file: number; rank: number }) => `${'abcdefghi'[s.file]}${s.rank}`;
-
 function toPgn(view: ReplayView, names: Record<Side, string>): string {
   const { winner } = view.result;
-  const result = winner === null ? '1/2-1/2' : winner === 'RED' ? '1-0' : '0-1';
-  const body = view.moves
-    .map((m, i) => `${i % 2 === 0 ? `${i / 2 + 1}. ` : ''}${square(m.from)}${square(m.to)}`)
-    .join(' ');
-  const tag = (v: string) => v.replace(/[\\"]/g, (c) => `\\${c}`);
-  return [
-    '[Game "Chinese Chess"]',
-    `[Event "${view.code}"]`,
-    `[Date "${view.endedAt.slice(0, 10).replace(/-/g, '.')}"]`,
-    `[Red "${tag(names.RED)}"]`,
-    `[Black "${tag(names.BLACK)}"]`,
-    `[Result "${result}"]`,
-    '[Format "ICCS"]',
-    '',
-    `${body} ${result}`,
-  ].join('\n');
+  return toIccsPgn([
+    {
+      event: view.code,
+      date: view.endedAt,
+      red: names.RED,
+      black: names.BLACK,
+      result: winner === null ? '1/2-1/2' : winner === 'RED' ? '1-0' : '0-1',
+      moves: view.moves,
+    },
+  ]);
 }
 
 const LOAD_FALLBACK: ErrorView = {

@@ -5,5 +5,6 @@ export * from './errors';
 export * from './events';
 export * from './guest-session';
 export * from './match';
+export * from './pgn';
 export * from './room';
 export * from './replay';
