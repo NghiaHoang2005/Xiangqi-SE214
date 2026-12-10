@@ -236,10 +236,13 @@ export function createMockHistoryService(
             };
 
       // Report: the side and opening the player wins most with this month (needs 5 games).
-      const month = new Date(t).getMonth();
-      const thisMonth = all.filter(
-        (p) => new Date(p.item.endedAt).getMonth() === month && p.opening,
-      );
+      const today = new Date(t);
+      const month = today.getMonth();
+      const year = today.getFullYear();
+      const thisMonth = all.filter((p) => {
+        const date = new Date(p.item.endedAt);
+        return date.getFullYear() === year && date.getMonth() === month && p.opening;
+      });
       let report: HistorySummary['report'] = null;
       if (thisMonth.length >= 5) {
         const side: Side =

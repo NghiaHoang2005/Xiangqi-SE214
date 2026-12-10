@@ -193,7 +193,7 @@ function downloadText(filename: string, text: string) {
   a.download = filename;
   a.click();
   // Revoking in the same tick can cancel the download in some browsers.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const LIST_FALLBACK: ErrorView = {
