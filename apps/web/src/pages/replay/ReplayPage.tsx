@@ -47,7 +47,7 @@ const MODE_NAME: Record<GameMode, string> = {
   PVP: 'Đấu với bạn',
   PVE: 'Chơi với máy',
 };
-const REASON_SHORT: Record<string, string> = {
+const REASON_SHORT: Record<ReplayView['result']['endReason'], string> = {
   CHECKMATE: 'Chiếu bí',
   STALEMATE: 'Hết nước đi',
   RESIGN: 'Đầu hàng',
@@ -122,6 +122,8 @@ export function ReplayPage() {
   useEffect(() => {
     if (!sessionReady) return;
     let active = true;
+    setView(null);
+    setPly(0);
     setError(null);
     loadReplayService()
       // Not withSession: ACCESS_DENIED here means "not your match" (AC-20), and a renewed
@@ -164,7 +166,7 @@ export function ReplayPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Inputs (the slider) handle their own keys.
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey) return;
       const step: Record<string, number> = {
         ArrowLeft: ply - 1,
         ArrowRight: ply + 1,
