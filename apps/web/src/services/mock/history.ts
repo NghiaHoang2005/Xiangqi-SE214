@@ -250,7 +250,7 @@ export function createMockHistoryService(
           side,
           opening,
           winRate: rate(onSide),
-          accuracy: 0.78 + (onSide.length % 7) / 100,
+          accuracy: null,
         };
       }
 

@@ -50,7 +50,8 @@ Response `200` (`HistorySummary`): `rangeDays`, `total`, `wins`, `draws`, `losse
 (0..1), `winRateDelta` (vs the previous period of the same length, `null` if that period is
 empty), `recentForm` (last 5 outcomes, newest first), `rating` (`null` for a guest with no
 ranked games: `{ elo, peak, tier, level, weeklyDelta }`), `report` (`null` under 5 games this
-month: `{ month, side, opening, winRate, accuracy }`).
+month: `{ month, side, opening, winRate, accuracy }`). `report.accuracy` is `null` until the
+server can analyze moves with the engine; the web mock returns `null` rather than an estimate.
 
 ### Elo tiers in the mock (pending backend confirmation)
 

@@ -783,8 +783,14 @@ export function HistoryPage() {
               <strong className="is-accent">
                 {summary.report.side === 'RED' ? 'Phe Đỏ' : 'Phe Đen'}
               </strong>{' '}
-              (khai cuộc {summary.report.opening}) và đạt độ chính xác nước đi trung bình{' '}
-              <strong>{percent(summary.report.accuracy)}</strong>.
+              (khai cuộc {summary.report.opening})
+              {summary.report.accuracy !== null && (
+                <>
+                  {' '}
+                  và đạt độ chính xác nước đi trung bình{' '}
+                  <strong>{percent(summary.report.accuracy)}</strong>.
+                </>
+              )}
             </p>
           </div>
           {latestWin && (

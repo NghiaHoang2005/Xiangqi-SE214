@@ -17,7 +17,7 @@ const SUMMARY: HistorySummary = {
   winRateDelta: 0.042,
   recentForm: ['WIN', 'WIN', 'LOSS', 'WIN', 'DRAW'],
   rating: { elo: 1284, peak: 1310, tier: 'Hạng Vàng', level: 4, weeklyDelta: 32 },
-  report: { month: 11, side: 'RED', opening: 'Pháo Đầu', winRate: 0.714, accuracy: 0.842 },
+  report: { month: 11, side: 'RED', opening: 'Pháo Đầu', winRate: 0.714, accuracy: null },
 };
 
 function item(i: number, over: Partial<HistoryItem> = {}): HistoryItem {
@@ -102,6 +102,8 @@ describe('HistoryPage (US-35)', () => {
     ).toBe('/history/m1');
     expect(screen.getByText('1,284')).toBeTruthy();
     expect(screen.getByText(/Báo cáo hiệu suất chiến thuật tháng 11/)).toBeTruthy();
+    expect(screen.getByText(/khai cuộc Pháo Đầu/)).toBeTruthy();
+    expect(screen.queryByText(/độ chính xác nước đi trung bình/)).toBeNull();
   });
 
   it('fetches the summary once per range, not on every page', async () => {

@@ -131,6 +131,9 @@ describe('mock history (US-35)', () => {
       rating: null,
     });
     expect(summary.recentForm).toEqual(['WIN']);
+
+    shared.setItem(MOCK_DEMO_HISTORY_KEY, '1');
+    expect((await service().summary(30)).report?.accuracy).toBeNull();
   });
 
   it('exports the filtered matches as PGN with ICCS moves', async () => {

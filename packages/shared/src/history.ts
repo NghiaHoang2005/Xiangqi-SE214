@@ -84,8 +84,8 @@ export interface HistoryReport {
   /** Opening the player wins most with, e.g. "Pháo Đầu". */
   opening: string;
   winRate: number;
-  /** Share of moves matching the engine's best move, 0..1. */
-  accuracy: number;
+  /** Share of moves matching the engine's best move, 0..1; null until engine analysis exists. */
+  accuracy: number | null;
 }
 
 /**
