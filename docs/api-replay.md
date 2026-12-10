@@ -43,5 +43,9 @@ the move (increment included); `atMs` is the time since the match started.
 | 403    | `ACCESS_DENIED` | the caller did not play the match (PVP: the 2 guests; PVE: owner) |
 | 404    | `NOT_FOUND`     | unknown id, or the match is not finished yet                      |
 
-The web app does **not** renew the guest session on `ACCESS_DENIED` here (unlike other calls):
-a new guest would not be a player of the match either, and renewing would drop the current one.
+The web app does **not** renew the guest session on `ACCESS_DENIED` here (unlike other calls).
+This response can mean the guest session is missing or expired (`401`), or that the current guest
+was not a player in the match (`403`). The client does not distinguish these cases for renewal: a
+new guest identity would not be a player of the old match, and creating one would replace the
+current guest session. The user may return home and continue as a new guest, but the old match
+replay remains unavailable to that new identity.
