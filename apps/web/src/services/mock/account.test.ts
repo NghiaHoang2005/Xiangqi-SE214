@@ -87,6 +87,28 @@ describe('mock accounts (US-38, US-39)', () => {
     );
   });
 
+  it('does not lock unrelated accounts after failures from a shared IP', async () => {
+    const s = service();
+    await s.register({ email: 'first@b.vn', password: PASSWORD });
+    await s.register({ email: 'second@b.vn', password: PASSWORD });
+
+    for (let i = 0; i < LOGIN_MAX_FAILURES - 1; i++) {
+      await expect(
+        s.login({ email: 'first@b.vn', password: 'x'.repeat(12), remember: false }),
+      ).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+      await expect(
+        s.login({ email: 'second@b.vn', password: 'x'.repeat(12), remember: false }),
+      ).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    }
+
+    await expect(
+      s.login({ email: 'first@b.vn', password: PASSWORD, remember: false }),
+    ).resolves.toMatchObject({ email: 'first@b.vn' });
+    await expect(
+      s.login({ email: 'second@b.vn', password: PASSWORD, remember: false }),
+    ).resolves.toMatchObject({ email: 'second@b.vn' });
+  });
+
   it('forgets old failures outside the 15-minute window', async () => {
     const s = service();
     await s.register({ email: 'a@b.vn', password: PASSWORD });

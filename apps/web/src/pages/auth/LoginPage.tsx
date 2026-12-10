@@ -120,18 +120,18 @@ export function LoginPage() {
   const [tried, setTried] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [lockedUntil, setLockedUntil] = useState(0);
+  const [locks, setLocks] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
   const [forgotOpen, setForgotOpen] = useState(false);
 
+  const clean = normalizeEmail(email);
+  const lockedUntil = locks[clean] ?? 0;
   const lockLeft = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   useEffect(() => {
     if (!lockedUntil) return;
     const current = Date.now();
-    if (current >= lockedUntil) {
-      setNow(current);
-      return;
-    }
+    setNow(current);
+    if (current >= lockedUntil) return;
     const id = setInterval(() => {
       const current = Date.now();
       if (current >= lockedUntil) clearInterval(id);
@@ -140,7 +140,6 @@ export function LoginPage() {
     return () => clearInterval(id);
   }, [lockedUntil]);
 
-  const clean = normalizeEmail(email);
   const emailError = !tried
     ? null
     : !clean
@@ -170,7 +169,8 @@ export function LoginPage() {
       if (apiError?.code === 'RATE_LIMITED') {
         const seconds = Number(apiError.details?.retryAfterSeconds) || 15 * 60;
         setNow(Date.now());
-        setLockedUntil(Date.now() + seconds * 1000);
+        const until = Date.now() + seconds * 1000;
+        setLocks((previous) => ({ ...previous, [clean]: until }));
       } else if (apiError?.code === 'ACCESS_DENIED') {
         setFormError(WRONG_LOGIN);
       } else {

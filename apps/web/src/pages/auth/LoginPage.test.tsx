@@ -102,6 +102,27 @@ describe('LoginPage (US-39)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps the lock on the submitted email when switching accounts', async () => {
+    const service = await mockWithAccount();
+    await service.register({ email: 'other@b.vn', password: PASSWORD });
+    for (let i = 0; i < 5; i++) {
+      await service.login({ email: 'a@b.vn', password: 'wrong', remember: false }).catch(() => {});
+    }
+    renderPage(service);
+    fill(/^Địa chỉ Email/, 'a@b.vn');
+    fill(/^Mật khẩu/, PASSWORD);
+    submit();
+    expect((await screen.findByRole('alert')).textContent).toContain('tạm thời bị khóa');
+    fill(/^Địa chỉ Email/, 'other@b.vn');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fill(/^Địa chỉ Email/, 'A@B.vn');
+    expect(screen.getByRole('alert')).toBeTruthy();
+    fill(/^Địa chỉ Email/, 'other@b.vn');
+    fill(/^Mật khẩu/, PASSWORD);
+    submit();
+    expect(await screen.findByText('Trang chủ')).toBeTruthy();
+  });
+
   it('fills the email after registering and says the account is ready', () => {
     renderPage(createMockAccountService({ storage: createMemoryStorage(), latencyMs: 0 }), {
       email: 'moi@b.vn',
