@@ -26,12 +26,12 @@ const FEATURES = [
   {
     icon: <IconAward size={18} />,
     title: 'Đấu xếp hạng chuẩn Elo',
-    text: 'Tranh tài cùng các kỳ thủ cùng trình độ trên toàn quốc theo thời gian thực.',
+    text: 'Tranh tài cùng các kỳ thủ cùng trình độ theo thời gian thực.',
   },
   {
     icon: <IconScroll size={18} />,
-    title: 'Lưu trữ & Phân tích 30 ngày',
-    text: 'Xem lại kỳ phổ, tra cứu biến thế và mổ xẻ từng nước đi cùng động cơ AI.',
+    title: 'Lưu trữ & Xem lại 30 ngày',
+    text: 'Xem lại kỳ phổ và tra cứu các biến thế trong ván đấu.',
   },
   {
     icon: <IconTrophy size={18} />,

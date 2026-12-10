@@ -51,7 +51,7 @@ describe('LoginPage (US-39)', () => {
     renderPage(service);
     fill(/^Địa chỉ Email/, ' A@B.vn ');
     fill(/^Mật khẩu/, PASSWORD);
-    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
     submit();
     expect(await screen.findByText('Trang chủ')).toBeTruthy();
     expect(login).toHaveBeenCalledWith({ email: 'a@b.vn', password: PASSWORD, remember: false });
@@ -99,6 +99,7 @@ describe('LoginPage (US-39)', () => {
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(button).toHaveProperty('disabled', false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('fills the email after registering and says the account is ready', () => {

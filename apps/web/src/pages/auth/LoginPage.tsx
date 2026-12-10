@@ -116,7 +116,7 @@ export function LoginPage() {
 
   const [email, setEmail] = useState(arrived.email ?? '');
   const [password, setPassword] = useState('');
-  const [remember, setRemember] = useState(true);
+  const [remember, setRemember] = useState(false);
   const [tried, setTried] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -126,8 +126,17 @@ export function LoginPage() {
 
   const lockLeft = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
   useEffect(() => {
-    if (lockedUntil <= Date.now()) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
+    if (!lockedUntil) return;
+    const current = Date.now();
+    if (current >= lockedUntil) {
+      setNow(current);
+      return;
+    }
+    const id = setInterval(() => {
+      const current = Date.now();
+      if (current >= lockedUntil) clearInterval(id);
+      setNow(current);
+    }, 1000);
     return () => clearInterval(id);
   }, [lockedUntil]);
 

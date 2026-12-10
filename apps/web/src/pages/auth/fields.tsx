@@ -46,6 +46,7 @@ interface PasswordFieldProps {
   value: string;
   placeholder: string;
   autoComplete: 'current-password' | 'new-password';
+  maxLength?: number;
   onChange: (value: string) => void;
 }
 
@@ -57,6 +58,7 @@ export function PasswordField({
   value,
   placeholder,
   autoComplete,
+  maxLength,
   onChange,
 }: PasswordFieldProps) {
   const [shown, setShown] = useState(false);
@@ -85,6 +87,7 @@ export function PasswordField({
           className="auth-input"
           type={shown ? 'text' : 'password'}
           autoComplete={autoComplete}
+          maxLength={maxLength}
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}
