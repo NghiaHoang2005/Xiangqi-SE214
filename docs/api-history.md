@@ -52,6 +52,16 @@ empty), `recentForm` (last 5 outcomes, newest first), `rating` (`null` for a gue
 ranked games: `{ elo, peak, tier, level, weeklyDelta }`), `report` (`null` under 5 games this
 month: `{ month, side, opening, winRate, accuracy }`).
 
+### Elo tiers in the mock (pending backend confirmation)
+
+| Elo       | Tier           | Level |
+| --------- | -------------- | ----- |
+| < 1100    | Hạng Đồng      | 2     |
+| 1100–1249 | Hạng Bạc       | 3     |
+| 1250–1499 | Hạng Vàng      | 4     |
+| 1500–1799 | Hạng Bạch Kim  | 5     |
+| ≥ 1800    | Hạng Kim Cương | 6     |
+
 ## 3. `GET /api/history/export`
 
 Same `mode`, `outcome`, `rangeDays`, `q` as the list, no paging. Response `200`:

@@ -3,13 +3,14 @@ import {
   HISTORY_PAGE_SIZE_MAX,
   HISTORY_RANGE_DAYS,
   matchCode,
+  toIccsPgn,
   type HistoryItem,
   type HistoryOutcome,
+  type IccsPgnMove,
   type HistoryRangeDays,
   type HistorySummary,
   type MatchResult,
   type Side,
-  type Square,
 } from '@xiangqi/shared';
 import type { HistoryExport, HistoryExportQuery, HistoryService } from '../history';
 import { demoMatchesOn, MOCK_DEMO_HISTORY_KEY, type DemoMatch } from './demoMatches';
@@ -34,7 +35,7 @@ function cachedDemo(guestId: string, now: number): Played[] {
 /** A finished match with what the history list, the summary and the PGN export need. */
 interface Played {
   item: HistoryItem;
-  moves: { from: Square; to: Square }[];
+  moves: IccsPgnMove[];
   opening: string | null;
   myRating: number | null;
 }
@@ -71,7 +72,7 @@ function fromStored(match: StoredMatch, guestId: string): Played | null {
       startedAt: new Date(startedAt).toISOString(),
       endedAt: new Date(match.endedAt).toISOString(),
     },
-    moves: acks.map((a) => ({ from: a.from, to: a.to })),
+    moves: acks.map((a) => ({ from: a.from, to: a.to, side: a.side })),
     opening: null,
     myRating: null,
   };
@@ -121,35 +122,23 @@ function tierOf(elo: number): { tier: string; level: number } {
   return { tier: 'Hạng Đồng', level: 2 };
 }
 
-/** PGN tag values escape backslash and quote (a nickname may contain `"`). */
-const tag = (value: string) => value.replace(/[\\"]/g, (c) => `\\${c}`);
-
-const square = (s: Square) => `${'abcdefghi'[s.file]}${s.rank}`;
-
 /** PGN with ICCS coordinates (e.g. h2e2), the usual text format for xiangqi games. */
 function toPgn(played: Played[]): string {
-  return played
-    .map(({ item, moves }) => {
+  return toIccsPgn(
+    played.map(({ item, moves }) => {
       const red = item.mySide === 'RED' ? 'Bạn' : item.opponent.name;
       const black = item.mySide === 'BLACK' ? 'Bạn' : item.opponent.name;
       const redWins = (item.outcome === 'WIN') === (item.mySide === 'RED');
-      const result = item.outcome === 'DRAW' ? '1/2-1/2' : redWins ? '1-0' : '0-1';
-      const body = moves
-        .map((m, i) => `${i % 2 === 0 ? `${i / 2 + 1}. ` : ''}${square(m.from)}${square(m.to)}`)
-        .join(' ');
-      return [
-        `[Game "Chinese Chess"]`,
-        `[Event "${item.code}"]`,
-        `[Date "${item.endedAt.slice(0, 10).replace(/-/g, '.')}"]`,
-        `[Red "${tag(red)}"]`,
-        `[Black "${tag(black)}"]`,
-        `[Result "${result}"]`,
-        `[Format "ICCS"]`,
-        '',
-        `${body} ${result}`,
-      ].join('\n');
-    })
-    .join('\n\n');
+      return {
+        event: item.code,
+        date: item.endedAt,
+        red,
+        black,
+        result: item.outcome === 'DRAW' ? '1/2-1/2' : redWins ? '1-0' : '0-1',
+        moves,
+      };
+    }),
+  );
 }
 
 export function createMockHistoryService(

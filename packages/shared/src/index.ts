@@ -6,4 +6,5 @@ export * from './events';
 export * from './guest-session';
 export * from './history';
 export * from './match';
+export * from './pgn';
 export * from './room';
