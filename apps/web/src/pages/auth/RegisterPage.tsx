@@ -145,6 +145,7 @@ export function RegisterPage() {
           value={password}
           placeholder="Tạo mật khẩu của bạn"
           autoComplete="new-password"
+          maxLength={PASSWORD_MAX_LENGTH}
           onChange={(v) => {
             setPassword(v);
             setServerError({});
@@ -157,6 +158,7 @@ export function RegisterPage() {
           value={confirm}
           placeholder="Nhập lại mật khẩu"
           autoComplete="new-password"
+          maxLength={PASSWORD_MAX_LENGTH}
           onChange={setConfirm}
         />
         <ul className="auth-rules" aria-label="Yêu cầu mật khẩu">
