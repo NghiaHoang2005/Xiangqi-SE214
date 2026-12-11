@@ -17,10 +17,12 @@ import {
   createMemoryBus,
   createMemoryStorage,
   createMockServices,
+  MOCK_AI_UNAVAILABLE_KEY,
   MOCK_ERROR_CODES,
   MOCK_REJECT_NEXT_MOVE_KEY,
   type MockEvent,
 } from '.';
+import { MOCK_MATCHES_KEY, type StoredMatch } from './match';
 import { MOCK_SESSION_IDLE_MS } from './session';
 
 const CLOCK: TimeControl = { initialMinutes: 10, incrementSeconds: 5 };
@@ -500,5 +502,53 @@ describe('mock match', () => {
       winner: 'BLACK',
       endReason: 'TIMEOUT',
     });
+  });
+
+  it('creates a PVE match with AI opening move when human chooses BLACK and avoids orphans on E2 (US-33)', async () => {
+    const world = createWorld();
+    const human = world.tab();
+    const guestSession = await human.session.bootstrap();
+
+    const redSnapshot = await human.match.createAIMatch({
+      timeControl: { initialMinutes: 10, incrementSeconds: 5 },
+      preferredSide: 'RED',
+      difficulty: 'EASY',
+    });
+    expect(redSnapshot.mode).toBe('PVE');
+    expect(redSnapshot.turn).toBe('RED');
+    expect(redSnapshot.ply).toBe(0);
+
+    const blackSnapshot = await human.match.createAIMatch({
+      timeControl: { initialMinutes: 5, incrementSeconds: 0 },
+      preferredSide: 'BLACK',
+      difficulty: 'HARD',
+    });
+    expect(blackSnapshot.mode).toBe('PVE');
+    expect(blackSnapshot.turn).toBe('BLACK');
+    expect(blackSnapshot.ply).toBe(1);
+    expect(blackSnapshot.lastMove).not.toBeNull();
+
+    const stored = JSON.parse(world.shared.getItem(MOCK_MATCHES_KEY)!) as Record<
+      string,
+      StoredMatch
+    >;
+    expect(stored[blackSnapshot.matchId]).toMatchObject({
+      mode: 'PVE',
+      aiSide: 'RED',
+      aiDifficulty: 'HARD',
+      humanGuestId: guestSession.guestId,
+    });
+
+    world.shared.setItem(MOCK_AI_UNAVAILABLE_KEY, '1');
+    expect(
+      await errorCode(
+        human.match.createAIMatch({
+          timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+          preferredSide: 'RED',
+          difficulty: 'MEDIUM',
+        }),
+      ),
+    ).toBe('AI_UNAVAILABLE');
+    expect(Object.keys(JSON.parse(world.shared.getItem(MOCK_MATCHES_KEY)!))).toHaveLength(2);
   });
 });

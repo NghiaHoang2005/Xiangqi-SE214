@@ -1,6 +1,6 @@
 import type { Piece, Square } from './board';
-import type { GameMode, Side, TimeControl } from './constants';
-import type { ActorType, EndReason, MatchStatus } from './domain';
+import type { AiDifficulty, GameMode, Side, TimeControl } from './constants';
+import type { ActorType, EndReason, MatchStatus, SidePreference } from './domain';
 import type { ApiError, ErrorCode } from './errors';
 import type { RequestEnvelope } from './events';
 import type { MatchPlayer } from './room';
@@ -28,6 +28,14 @@ export interface JoinMatchRequest extends RequestEnvelope {
 export interface JoinMatchResult extends MatchSnapshot {
   history: MoveAcceptedPayload[];
 }
+
+export interface CreateAIMatchRequest extends RequestEnvelope {
+  timeControl: TimeControl;
+  preferredSide: SidePreference;
+  difficulty: AiDifficulty;
+}
+
+export type CreateAIMatchResult = MatchSnapshot;
 
 export interface SubmitMoveRequest extends RequestEnvelope {
   matchId: string;

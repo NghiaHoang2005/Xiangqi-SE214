@@ -1,4 +1,5 @@
 import {
+  createInitialPosition,
   generateLegalMoves,
   getPiece,
   isInCheck,
@@ -9,14 +10,20 @@ import {
   type Board,
 } from '@xiangqi/rules';
 import {
+  AI_DIFFICULTIES,
   ErrorCode,
   indexToSquare,
   isOnBoard,
+  isTimeControlPreset,
   MOVE_REJECTION_CODES,
+  SIDE_PREFERENCES,
+  TIME_CONTROL_PRESETS,
+  type AiDifficulty,
   type CheckState,
-  type DrawOfferPayload,
   type ClockState,
+  type DrawOfferPayload,
   type GameEndedPayload,
+  type GameMode,
   type JoinMatchResult,
   type LastMove,
   type MatchResult,
@@ -27,11 +34,11 @@ import {
   type Side,
   type Square,
 } from '@xiangqi/shared';
-import type { MatchService, SubmitMoveInput } from '../types';
+import type { CreateAIMatchInput, MatchService, SubmitMoveInput } from '../types';
 import type { MockBus } from './bus';
 import type { MockEvent } from './room';
 import type { StoredSession } from './session';
-import { delay, fail, withStoredTable, type KeyValueStorage } from './util';
+import { delay, fail, randomBase64Url, withStoredTable, type KeyValueStorage } from './util';
 
 export const MOCK_MATCHES_KEY = 'xq.mock.matches';
 
@@ -42,7 +49,23 @@ export const MOCK_MATCHES_KEY = 'xq.mock.matches';
  */
 export const MOCK_REJECT_NEXT_MOVE_KEY = 'xq.mock.rejectNextMove';
 
-export interface StoredMatch extends Omit<MatchStartedPayload, 'roomId' | 'clocks' | 'startedAt'> {
+/** Set this shared-storage key (e.g. `'1'`) to simulate E2 AI_UNAVAILABLE on CreateAIMatch. */
+export const MOCK_AI_UNAVAILABLE_KEY = 'xq.mock.aiUnavailable';
+
+const AI_DISPLAY_NAME: Record<AiDifficulty, string> = {
+  EASY: 'Máy (Dễ)',
+  MEDIUM: 'Máy (Vừa)',
+  HARD: 'Máy (Khó)',
+};
+
+export interface StoredMatch extends Omit<
+  MatchStartedPayload,
+  'roomId' | 'clocks' | 'startedAt' | 'mode'
+> {
+  mode: GameMode;
+  aiSide?: Side | null;
+  aiDifficulty?: AiDifficulty | null;
+  humanGuestId?: string | null;
   status: MatchSnapshot['status'];
   /** Remaining time of both sides when the current turn started. */
   clocks: ClockState;
@@ -307,6 +330,120 @@ export function createMockMatchService(opts: {
   }
 
   return {
+    async createAIMatch(input: CreateAIMatchInput) {
+      await delay(opts.latencyMs);
+      const guest = requireGuest();
+      if (!isTimeControlPreset(input.timeControl)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid timeControl', {
+          field: 'timeControl',
+          allowed: TIME_CONTROL_PRESETS,
+        });
+      }
+      if (!SIDE_PREFERENCES.includes(input.preferredSide)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid preferredSide', {
+          field: 'preferredSide',
+          allowed: SIDE_PREFERENCES,
+        });
+      }
+      if (!AI_DIFFICULTIES.includes(input.difficulty)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid difficulty', {
+          field: 'difficulty',
+          allowed: AI_DIFFICULTIES,
+        });
+      }
+      // E2: fail before creating any match record so no orphan PVE match is left behind.
+      if (opts.storage.getItem(MOCK_AI_UNAVAILABLE_KEY)) {
+        fail(ErrorCode.AI_UNAVAILABLE, 'AI engine unavailable');
+      }
+
+      const humanSide: Side =
+        input.preferredSide === 'RANDOM'
+          ? Math.random() < 0.5
+            ? 'RED'
+            : 'BLACK'
+          : input.preferredSide;
+      const aiSide = otherSide(humanSide);
+      const at = now();
+      const matchId = randomBase64Url(16);
+      const initialMs = input.timeControl.initialMinutes * 60_000;
+      const clocks: ClockState = { redMs: initialMs, blackMs: initialMs };
+      const initial = createInitialPosition();
+
+      let version = 0;
+      let turn: Side = 'RED';
+      let fen = toFen(initial);
+      let lastMove: LastMove | null = null;
+      const moves: Record<string, MoveAcceptedPayload> = {};
+
+      // When human chooses BLACK, AI RED opens and commits ply 1 before opening the human turn.
+      if (aiSide === 'RED') {
+        const from: Square = { file: 1, rank: 2 };
+        const to: Square = { file: 4, rank: 2 };
+        const piece = getPiece(initial.board, from)!;
+        const nextBoard = setPiece(setPiece(initial.board, from, null), to, piece);
+        const nextPos = { board: nextBoard, turn: 'BLACK' as const };
+        version = 1;
+        turn = 'BLACK';
+        fen = toFen(nextPos);
+        lastMove = { from, to };
+        clocks.redMs += input.timeControl.incrementSeconds * 1000;
+        const moveId = randomBase64Url(12);
+        moves[moveId] = {
+          matchId,
+          moveId,
+          ply: 1,
+          version,
+          actorType: 'AI',
+          side: 'RED',
+          from,
+          to,
+          capture: null,
+          turn: 'BLACK',
+          checkState: 'NONE',
+          fen,
+          stateHash: stateHash(nextPos),
+          clocks: { ...clocks },
+          committedAt: new Date(at).toISOString(),
+        };
+      }
+
+      const players: MatchStartedPayload['players'] = {
+        RED:
+          humanSide === 'RED'
+            ? { guestId: guest.guestId, nickname: guest.nickname }
+            : { guestId: `ai:${input.difficulty}`, nickname: AI_DISPLAY_NAME[input.difficulty] },
+        BLACK:
+          humanSide === 'BLACK'
+            ? { guestId: guest.guestId, nickname: guest.nickname }
+            : { guestId: `ai:${input.difficulty}`, nickname: AI_DISPLAY_NAME[input.difficulty] },
+      };
+
+      return withMatches(opts.storage, (matches) => {
+        const stored: StoredMatch = {
+          matchId,
+          mode: 'PVE',
+          aiSide,
+          aiDifficulty: input.difficulty,
+          humanGuestId: guest.guestId,
+          version,
+          timeControl: { ...input.timeControl },
+          turn,
+          fen,
+          players,
+          status: 'IN_PROGRESS',
+          clocks,
+          turnStartedAt: at,
+          checkState: 'NONE',
+          lastMove,
+          result: null,
+          endedAt: null,
+          moves,
+        };
+        matches[matchId] = stored;
+        return snapshotOf(stored, at);
+      });
+    },
+
     async joinMatch(matchId, afterPly = 0) {
       await delay(opts.latencyMs);
       const guest = requireGuest();
