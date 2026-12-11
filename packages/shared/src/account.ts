@@ -9,7 +9,7 @@ export const PASSWORD_MIN_LENGTH = 12;
 export const PASSWORD_MAX_LENGTH = 128;
 /** RFC 5321 limit of an address. */
 export const EMAIL_MAX_LENGTH = 254;
-/** US-39: this many wrong logins in the window lock the account (and the IP)... */
+/** US-39: this many wrong logins in the window lock the account... */
 export const LOGIN_MAX_FAILURES = 5;
 /** ...for this many minutes; the window is as long as the lock. */
 export const LOGIN_LOCK_MINUTES = 15;

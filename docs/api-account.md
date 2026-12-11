@@ -39,11 +39,11 @@ never in the body.
 | 401    | `ACCESS_DENIED` — same body for an unknown email and a wrong password (US-39) |
 | 429    | `RATE_LIMITED`, `details.retryAfterSeconds` — locked, see below               |
 
-Lock (US-39, CFG-16/17): `LOGIN_MAX_FAILURES` (5) wrong logins within
-`LOGIN_LOCK_MINUTES` (15) minutes, counted per account **and** per IP, lock that key for 15
-minutes. The 5th wrong try already answers `429`. While locked even the right password gets
-`429`. A successful login clears the account counter. Unknown emails are counted too, so the
-lock does not reveal whether an account exists.
+Lock (US-39, CFG-16/17): `LOGIN_MAX_FAILURES` (5) wrong logins for the same normalized email within
+`LOGIN_LOCK_MINUTES` (15) minutes lock that account for 15 minutes. Failures from different accounts
+are never combined by IP, since users may share a network. The 5th wrong try already answers `429`.
+While locked even the right password gets `429`. A successful login clears the account counter.
+Unknown emails are counted too, so the lock does not reveal whether an account exists.
 
 The web app calls these without `withSession`: here `ACCESS_DENIED` means wrong credentials,
 not an expired guest session.
