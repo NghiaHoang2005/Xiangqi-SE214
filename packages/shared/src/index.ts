@@ -8,3 +8,4 @@ export * from './history';
 export * from './match';
 export * from './pgn';
 export * from './room';
+export * from './replay';
