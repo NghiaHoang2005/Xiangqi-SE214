@@ -7,14 +7,7 @@ import { PlaceholderPage } from './PlaceholderPage';
 export { HomePage } from './HomePage';
 export { CreateRoomPage } from './CreateRoomPage';
 export { RoomPage } from './RoomPage';
-
-export const AiSetupPage = () => (
-  <PlaceholderPage
-    title="Chơi với máy"
-    description="Chọn phe, đồng hồ và độ khó Dễ/Vừa/Khó."
-    story="US-33"
-  />
-);
+export { AiSetupPage } from './AiSetupPage';
 
 export { MatchPage } from './MatchPage';
 
