@@ -47,6 +47,7 @@ describe('router', () => {
     [paths.history, 'Lịch sử ván'],
     [paths.replay('m1'), 'Xem lại ván'],
     [paths.login, 'Đăng nhập'],
+    [paths.register, 'Đăng ký tài khoản'],
     [paths.ranked, 'Đấu xếp hạng'],
     [paths.leaderboard, 'Bảng xếp hạng'],
   ])('renders %s', (path, heading) => {
