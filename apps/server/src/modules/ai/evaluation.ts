@@ -19,6 +19,10 @@ const MATERIAL_VALUE: Record<PieceType, number> = {
   SOLDIER: 100,
 };
 
+export function materialValue(type: PieceType): number {
+  return MATERIAL_VALUE[type];
+}
+
 function positionBonus({ type, side }: Piece, { file, rank }: Square): number {
   const homeRank = side === 'RED' ? rank : BOARD_RANKS - 1 - rank;
   const centerFile = (BOARD_FILES - 1) / 2;
@@ -48,7 +52,7 @@ export function evaluatePosition(board: Board, side: Side): number {
   let score = 0;
   for (const [index, piece] of board.entries()) {
     if (!piece) continue;
-    const value = MATERIAL_VALUE[piece.type] + positionBonus(piece, indexToSquare(index));
+    const value = materialValue(piece.type) + positionBonus(piece, indexToSquare(index));
     score += piece.side === side ? value : -value;
   }
   return score;
