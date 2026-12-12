@@ -578,6 +578,7 @@ export function MatchPage() {
   const shownAiError = aiTurn && aiError?.version === match.version ? aiError : null;
   const aiRetrying = aiThinking?.version === match.version && aiThinking.attempt === 2;
   const aiBusy = aiTurn && !shownAiError;
+  const aiStatusText = aiRetrying ? 'Máy đang thử lại…' : 'Máy đang nghĩ…';
 
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
@@ -595,6 +596,7 @@ export function MatchPage() {
         isSelf={isSelf}
         // The server turn, like the running clock: a pending move has not passed the turn yet.
         isCurrentTurn={isLive && serverTurn === side}
+        turnLabel={aiBusy && match.ai?.side === side ? aiStatusText : undefined}
         clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
         inCheck={inCheck && serverTurn === side}
         capturedPieces={captured}
@@ -699,7 +701,7 @@ export function MatchPage() {
                 ) : submitting ? (
                   'Đang gửi nước đi…'
                 ) : aiBusy ? (
-                  <strong>{aiRetrying ? 'Máy đang thử lại…' : 'Máy đang nghĩ…'}</strong>
+                  <strong>{aiStatusText}</strong>
                 ) : (
                   inCheck && <strong>{SIDE_NAME[serverTurn]} đang bị chiếu</strong>
                 )}

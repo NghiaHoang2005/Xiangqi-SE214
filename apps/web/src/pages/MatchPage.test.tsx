@@ -1094,7 +1094,10 @@ describe('MatchPage against the AI (US-34)', () => {
 
     playCannonToCentre();
 
-    expect(await screen.findByText('Máy đang nghĩ…')).toBeTruthy();
+    expect((await screen.findAllByText('Máy đang nghĩ…')).length).toBeGreaterThan(0);
+    const aiPanel = screen.getByRole('region', { name: /Thông tin đối thủ: Máy \(Vừa\)/ });
+    // Desktop and mobile badges; the sidebar status is hidden on narrow screens (NFR-04).
+    expect(within(aiPanel).getAllByText(/Máy đang nghĩ…/)).toHaveLength(2);
     const card = container.querySelector('.match-board-card')!;
     expect(card.getAttribute('aria-busy')).toBe('true');
     fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
@@ -1103,7 +1106,8 @@ describe('MatchPage against the AI (US-34)', () => {
     ).toBe('0');
 
     expect(await screen.findByText('2 nước đi', {}, { timeout: 2_000 })).toBeTruthy();
-    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    expect(screen.queryAllByText(/Máy đang nghĩ…/)).toHaveLength(0);
+    expect(within(aiPanel).queryAllByText(/Lượt đối thủ/)).toHaveLength(0);
     expect(card.getAttribute('aria-busy')).toBeNull();
   });
 
@@ -1119,7 +1123,7 @@ describe('MatchPage against the AI (US-34)', () => {
 
     await openAs(human, matchId);
 
-    expect(screen.getByText('Máy đang nghĩ…')).toBeTruthy();
+    expect(screen.getAllByText('Máy đang nghĩ…').length).toBeGreaterThan(0);
   });
 
   it('offers a retry after AI_UNAVAILABLE, which asks the server to search again', async () => {
@@ -1131,7 +1135,7 @@ describe('MatchPage against the AI (US-34)', () => {
 
     const alert = await screen.findByText('Máy tạm thời chưa sẵn sàng. Bàn cờ được giữ nguyên.');
     expect(alert.closest('[role="alert"]')).not.toBeNull();
-    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    expect(screen.queryAllByText('Máy đang nghĩ…')).toHaveLength(0);
     expect(screen.getByText('1 nước đi')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
