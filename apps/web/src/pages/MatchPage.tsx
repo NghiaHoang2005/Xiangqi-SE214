@@ -38,6 +38,7 @@ import {
   type MatchState,
 } from '../match/matchState';
 import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
+import { AiErrorCard } from '../components/match/AiErrorCard';
 import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { ResultDialog } from '../components/match/ResultDialog';
@@ -46,13 +47,7 @@ import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
 import { ErrorNotice } from '../components/ui/ErrorNotice';
-import {
-  ACTION_LABEL,
-  ERROR_VIEWS,
-  errorCodeOf,
-  errorView,
-  type ErrorView,
-} from '../lib/errorMessages';
+import { ERROR_VIEWS, errorCodeOf, errorView, type ErrorView } from '../lib/errorMessages';
 import { getServices } from '../services';
 import { retryConnection, withSession } from '../session/bootstrap';
 import { useConnectionStore } from '../stores/connection';
@@ -212,6 +207,7 @@ export function MatchPage() {
   // UC-07: each is shown only while the match is still at its `version`.
   const [aiThinking, setAiThinking] = useState<AIThinkingPayload | null>(null);
   const [aiError, setAiError] = useState<AIErrorPayload | null>(null);
+  const [dismissedAiError, setDismissedAiError] = useState<AIErrorPayload | null>(null);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -578,7 +574,11 @@ export function MatchPage() {
   const shownAiError = aiTurn && aiError?.version === match.version ? aiError : null;
   const aiRetrying = aiThinking?.version === match.version && aiThinking.attempt === 2;
   const aiBusy = aiTurn && !shownAiError;
-  const aiStatusText = aiRetrying ? 'Máy đang thử lại…' : 'Máy đang nghĩ…';
+  const aiStatusText = shownAiError
+    ? 'Máy chưa trả lời'
+    : aiRetrying
+      ? 'Máy đang thử lại…'
+      : 'Máy đang nghĩ…';
 
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
@@ -596,7 +596,7 @@ export function MatchPage() {
         isSelf={isSelf}
         // The server turn, like the running clock: a pending move has not passed the turn yet.
         isCurrentTurn={isLive && serverTurn === side}
-        turnLabel={aiBusy && match.ai?.side === side ? aiStatusText : undefined}
+        turnLabel={aiTurn && match.ai?.side === side ? aiStatusText : undefined}
         clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
         inCheck={inCheck && serverTurn === side}
         capturedPieces={captured}
@@ -647,19 +647,13 @@ export function MatchPage() {
         </p>
       )}
 
-      {shownAiError && (
-        <div className="match-sync-alert match-ai-alert" role="alert">
-          <p>
-            {shownAiError.retryable
-              ? ERROR_VIEWS[ErrorCode.AI_UNAVAILABLE].message
-              : 'Máy không thể tiếp tục ván này. Bàn cờ được giữ nguyên, bạn vẫn có thể đầu hàng.'}
-          </p>
-          {shownAiError.retryable && (
-            <Button variant="secondary" size="sm" disabled={!connected} onClick={retryAi}>
-              {ACTION_LABEL.retry}
-            </Button>
-          )}
-        </div>
+      {shownAiError && dismissedAiError !== shownAiError && (
+        <AiErrorCard
+          retryable={shownAiError.retryable}
+          retryDisabled={!connected}
+          onRetry={retryAi}
+          onClose={() => setDismissedAiError(shownAiError)}
+        />
       )}
 
       <div className="match-layout">

@@ -1133,15 +1133,31 @@ describe('MatchPage against the AI (US-34)', () => {
 
     playCannonToCentre();
 
-    const alert = await screen.findByText('Máy tạm thời chưa sẵn sàng. Bàn cờ được giữ nguyên.');
-    expect(alert.closest('[role="alert"]')).not.toBeNull();
-    expect(screen.queryAllByText('Máy đang nghĩ…')).toHaveLength(0);
+    const card = await screen.findByRole('alert');
+    expect(within(card).getByText('Máy tạm thời chưa sẵn sàng')).toBeTruthy();
+    expect(within(card).getByText('Máy chưa trả lời')).toBeTruthy();
+    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
     expect(screen.getByText('1 nước đi')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Thử lại ngay' }));
 
     expect(await screen.findByText('2 nước đi')).toBeTruthy();
-    expect(screen.queryByText(/Máy tạm thời chưa sẵn sàng/)).toBeNull();
+    expect(screen.queryByText('Máy tạm thời chưa sẵn sàng')).toBeNull();
+  });
+
+  it('hides the AI error card when closed, without claiming the AI is thinking', async () => {
+    const { human, matchId } = await startAiMatch(0);
+    sharedStorage.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fail');
+    await openAs(human, matchId);
+
+    playCannonToCentre();
+    const card = await screen.findByRole('alert');
+    fireEvent.click(within(card).getByRole('button', { name: 'Đóng' }));
+
+    expect(screen.queryByText('Máy tạm thời chưa sẵn sàng')).toBeNull();
+    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    const aiPanel = screen.getByRole('region', { name: /Thông tin đối thủ: Máy \(Vừa\)/ });
+    expect(within(aiPanel).getAllByText(/Máy chưa trả lời/).length).toBeGreaterThan(0);
   });
 
   it('offers no retry when the failure is not retryable', async () => {
@@ -1151,8 +1167,10 @@ describe('MatchPage against the AI (US-34)', () => {
 
     playCannonToCentre();
 
-    expect(await screen.findByText(/Máy không thể tiếp tục ván này/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    const card = await screen.findByRole('alert');
+    expect(within(card).getByText(/Máy không thể tiếp tục ván này/)).toBeTruthy();
+    expect(within(card).getByText('Đã ngừng thử')).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Thử lại ngay' })).toBeNull();
     expect(
       screen
         .getAllByRole('button', { name: /Đầu hàng|Xin thua/ })

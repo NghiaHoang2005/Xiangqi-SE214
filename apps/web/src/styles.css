@@ -528,6 +528,12 @@ a:focus-visible {
   display: none;
 }
 
+.corner-dock-pinned {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .corner-dock .match-conn-stack {
   position: static;
   max-width: 100%;
@@ -1533,18 +1539,6 @@ a:focus-visible {
 .match-board-card.is-ai-turn .board-piece-token,
 .match-board-card.is-ai-turn circle[data-testid^='square-'] {
   cursor: progress;
-}
-
-.match-ai-alert {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.match-ai-alert p {
-  margin: 0;
 }
 
 .result-dialog-body {
@@ -2681,6 +2675,11 @@ a:focus-visible {
 
 .match-conn-retry:hover {
   border-color: var(--danger-strong);
+}
+
+.match-conn-retry:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .match-conn-status {

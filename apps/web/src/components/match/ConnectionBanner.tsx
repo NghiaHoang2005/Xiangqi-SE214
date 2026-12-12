@@ -35,7 +35,7 @@ function formatRemaining(ms: number): string {
 const wallClock = (iso: string) =>
   new Date(iso).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 
-interface ConnCardProps {
+export interface ConnCardProps {
   title: string;
   message: string;
   onClose: () => void;
@@ -43,7 +43,7 @@ interface ConnCardProps {
 }
 
 /** Figma "Desktop - 01. Home (E2: Mất kết nối)", the Aside card. */
-function ConnCard({ title, message, onClose, children }: ConnCardProps) {
+export function ConnCard({ title, message, onClose, children }: ConnCardProps) {
   return (
     <div className="match-conn-card">
       <span className="match-conn-icon">
@@ -75,7 +75,7 @@ function ConnCard({ title, message, onClose, children }: ConnCardProps) {
   );
 }
 
-function StatusDot({ children, hidden }: { children: ReactNode; hidden?: boolean }) {
+export function StatusDot({ children, hidden }: { children: ReactNode; hidden?: boolean }) {
   return (
     <span className="match-conn-status" aria-hidden={hidden || undefined}>
       <span className="match-conn-dot" aria-hidden="true" />
