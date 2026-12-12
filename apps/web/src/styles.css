@@ -1529,6 +1529,24 @@ a:focus-visible {
   border-left: 4px solid var(--accent);
 }
 
+/* PVE: the AI is to move, so the board waits (UC-07) */
+.match-board-card.is-ai-turn .board-piece-token,
+.match-board-card.is-ai-turn circle[data-testid^='square-'] {
+  cursor: progress;
+}
+
+.match-ai-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.match-ai-alert p {
+  margin: 0;
+}
+
 .result-dialog-body {
   display: flex;
   flex-direction: column;

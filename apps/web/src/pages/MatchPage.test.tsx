@@ -8,7 +8,9 @@ import {
   createMemoryBus,
   createMemoryStorage,
   createMockServices,
+  MOCK_AI_FAIL_NEXT_TURN_KEY,
   MOCK_REJECT_NEXT_MOVE_KEY,
+  storeAIMatch,
   type MockEvent,
 } from '../services/mock';
 import { resetSessionForTests } from '../session/bootstrap';
@@ -39,6 +41,27 @@ async function startMatch() {
   });
   const { matchId } = await black.room.joinRoom({ roomId: room.roomId });
   return { red, black, matchId: matchId! };
+}
+
+async function startAiMatch(aiThinkMs: number) {
+  const human = createMockServices({
+    latencyMs: 0,
+    aiThinkMs,
+    sessionStorage: createMemoryStorage(),
+    sharedStorage,
+    bus,
+  });
+  const guest = await human.session.bootstrap();
+  const matchId = crypto.randomUUID();
+  await storeAIMatch(sharedStorage, {
+    matchId,
+    human: { guestId: guest.guestId, nickname: guest.nickname },
+    humanSide: 'RED',
+    difficulty: 'MEDIUM',
+    timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+    at: Date.now(),
+  });
+  return { human, matchId };
 }
 
 async function actAs(services: Services) {
@@ -1055,5 +1078,81 @@ describe('MatchPage', () => {
     expect(within(turnBanner).getByText('Chiếu bí!')).toBeTruthy();
     expect(within(turnBanner).getByRole('status').textContent).toContain('Đã kết thúc');
     expect(screen.getByText('Ván đấu đã kết thúc')).toBeTruthy();
+  });
+});
+
+describe('MatchPage against the AI (US-34)', () => {
+  const playCannonToCentre = () => {
+    fireEvent.click(piece(/Pháo Đỏ tại cột 2, hàng 3/));
+    fireEvent.click(screen.getByTestId('square-4-2'));
+  };
+
+  it('shows the AI as thinking until its move arrives, with the board waiting', async () => {
+    const { human, matchId } = await startAiMatch(150);
+    const { container } = await openAs(human, matchId);
+    expect(screen.getByText('Máy (Vừa)')).toBeTruthy();
+
+    playCannonToCentre();
+
+    expect(await screen.findByText('Máy đang nghĩ…')).toBeTruthy();
+    const card = container.querySelector('.match-board-card')!;
+    expect(card.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(piece(/Mã Đỏ tại cột 2, hàng 1/));
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-legal-count'),
+    ).toBe('0');
+
+    expect(await screen.findByText('2 nước đi', {}, { timeout: 2_000 })).toBeTruthy();
+    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    expect(card.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('shows the AI turn after a reload, from the snapshot alone', async () => {
+    const { human, matchId } = await startAiMatch(1_000);
+    await human.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: { file: 1, rank: 2 },
+      to: { file: 4, rank: 2 },
+    });
+
+    await openAs(human, matchId);
+
+    expect(screen.getByText('Máy đang nghĩ…')).toBeTruthy();
+  });
+
+  it('offers a retry after AI_UNAVAILABLE, which asks the server to search again', async () => {
+    const { human, matchId } = await startAiMatch(0);
+    sharedStorage.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fail');
+    await openAs(human, matchId);
+
+    playCannonToCentre();
+
+    const alert = await screen.findByText('Máy tạm thời chưa sẵn sàng. Bàn cờ được giữ nguyên.');
+    expect(alert.closest('[role="alert"]')).not.toBeNull();
+    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+
+    expect(await screen.findByText('2 nước đi')).toBeTruthy();
+    expect(screen.queryByText(/Máy tạm thời chưa sẵn sàng/)).toBeNull();
+  });
+
+  it('offers no retry when the failure is not retryable', async () => {
+    const { human, matchId } = await startAiMatch(0);
+    sharedStorage.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fatal');
+    await openAs(human, matchId);
+
+    playCannonToCentre();
+
+    expect(await screen.findByText(/Máy không thể tiếp tục ván này/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Thử lại' })).toBeNull();
+    expect(
+      screen
+        .getAllByRole('button', { name: /Đầu hàng|Xin thua/ })
+        .some((b) => !b.hasAttribute('disabled')),
+    ).toBe(true);
   });
 });

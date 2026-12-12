@@ -343,6 +343,11 @@ SCRUM-191; client side: SCRUM-192.
 value) in the console: the next `SubmitMove` is refused with that code. The mock checks the
 timeout only when a move or `JoinMatch` arrives.
 
+PVE: the mock AI answers after 800 ms with a capture or a random legal move (not the real engine).
+`localStorage.setItem('xq.mock.aiFailNextTurn', 'retry' | 'fail' | 'fatal')` makes the next AI
+turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry.
+`storeAIMatch` seeds a PVE match until `CreateAIMatch` (SCRUM-189) is merged.
+
 ## Flow
 
 ```
