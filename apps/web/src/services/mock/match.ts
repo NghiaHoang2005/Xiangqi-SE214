@@ -314,6 +314,9 @@ function commitMove(
 const isAiTurn = (match: StoredMatch) =>
   match.status === 'IN_PROGRESS' && match.ai != null && match.turn === match.ai.side;
 
+/** The AI is to move and has not given up on this match (MatchAi.stopped). */
+const canAiSearch = (match: StoredMatch) => isAiTurn(match) && match.ai?.stopped !== true;
+
 const PIECE_VALUE: Record<PieceType, number> = {
   GENERAL: 1000,
   CHARIOT: 9,
@@ -447,7 +450,7 @@ export function createMockMatchService(opts: {
       for (const attempt of [1, 2] as const) {
         const start = await withMatches(opts.storage, (matches) => {
           const match = matches[matchId];
-          return match && isAiTurn(match) ? { version: match.version, side: match.turn } : null;
+          return match && canAiSearch(match) ? { version: match.version, side: match.turn } : null;
         });
         if (!start) return;
         opts.bus.publish({
@@ -476,7 +479,10 @@ export function createMockMatchService(opts: {
 
       const failed = await withMatches(opts.storage, (matches) => {
         const match = matches[matchId];
-        return match && isAiTurn(match) ? { version: match.version, side: match.turn } : null;
+        if (!match || !canAiSearch(match)) return null;
+        // Not retryable: persisted, so no later JoinMatch (retry, reconnect, reload) searches again.
+        if (failure === 'fatal') match.ai = { ...match.ai!, stopped: true };
+        return { version: match.version, side: match.turn };
       });
       if (failed) {
         opts.bus.publish({
@@ -514,8 +520,13 @@ export function createMockMatchService(opts: {
         return { result, ended: flagged ? gameEndedOf(match) : null };
       });
       if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
-      // Also the retry after AIError, and the resume after a restart (contract, AI turn).
-      if (result.status === 'IN_PROGRESS' && result.turn === result.ai?.side) {
+      // Also the retry after AIError, and the resume after a restart (contract, AI turn);
+      // never once the AI has stopped (AIError not retryable).
+      if (
+        result.status === 'IN_PROGRESS' &&
+        result.turn === result.ai?.side &&
+        !result.ai.stopped
+      ) {
         void playAiTurn(matchId);
       }
       return result;

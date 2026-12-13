@@ -308,7 +308,7 @@ SCRUM-176.
 PVE only (UC-07, FR-29, BR-22..BR-25). SRS 9.3 lists `matchId; stateVersion; retryable;
 reasonCode?`; here `stateVersion` is `version`, as everywhere else in this contract.
 
-`MatchSnapshot.ai` is `{ side, difficulty }` for PVE and absent or null otherwise. While the
+`MatchSnapshot.ai` is `{ side, difficulty, stopped? }` for PVE and absent or null otherwise. While the
 match is `IN_PROGRESS` and `turn === ai.side`, the AI is thinking: the client derives this from
 any snapshot (JoinMatch, reload, rejection), not only from the event.
 
@@ -327,9 +327,15 @@ down the AI side as for any turn.
 when both attempts fail. Nothing is committed, the snapshot is unchanged and the AI clock keeps
 running, so an engine that never recovers loses on time (BR-14). With `retryable: true` the client
 shows the `AI_UNAVAILABLE` message with "Thử lại", which sends `JoinMatch` (with `afterPly`): if it is
-the AI's turn and no search is running, the server starts a new one and emits `AIThinking` again.
-The same rule restarts the AI turn after a server restart. `retryable: false` keeps the message and
-offers no retry; the player can still resign.
+the AI's turn, no search is running and `ai.stopped` is not set, the server starts a new one and
+emits `AIThinking` again. The same rule restarts the AI turn after a server restart, and also after
+a reconnect, since the client re-sends `JoinMatch` then.
+
+`retryable: false` means the engine gives up on this match: the server stores `ai.stopped = true`
+before emitting the error and from then on starts no search for it, whatever sends `JoinMatch`
+(reconnect, reload, server restart). The match stays `IN_PROGRESS` with the AI to move, so its clock
+runs out (BR-14) unless the player resigns first. The client shows the message without "Thử lại"
+whenever `ai.stopped` is set and it is the AI's turn, so a reload shows it from the snapshot alone.
 
 Client rules: ignore an `AIThinking` or `AIError` whose `version` is lower than the local version
 or whose `matchId` is another match. Show the thinking state as text ("Máy đang nghĩ…", NFR-16)
@@ -345,7 +351,8 @@ timeout only when a move or `JoinMatch` arrives.
 
 PVE: the mock AI answers after 800 ms with a capture or a random legal move (not the real engine).
 `localStorage.setItem('xq.mock.aiFailNextTurn', 'retry' | 'fail' | 'fatal')` makes the next AI
-turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry.
+turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry
+(`fatal` also sets `ai.stopped`, so no later `JoinMatch` restarts it).
 `storeAIMatch` seeds a PVE match until `CreateAIMatch` (SCRUM-189) is merged.
 
 ## Flow

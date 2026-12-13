@@ -138,6 +138,49 @@ describe('mock AI turn (US-34)', () => {
     expect(events.at(-1)).toMatchObject({ payload: { retryable: false } });
   });
 
+  it('never searches again after a fatal failure, not even on a later JoinMatch', async () => {
+    const { shared, human, matchId, events, types } = await aiMatch();
+    shared.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fatal');
+    await human.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_CANNON,
+      to: CENTRE,
+    });
+    await vi.waitFor(() => expect(types().at(-1)).toBe('AIError'));
+    const thinkingBefore = types().filter((t) => t === 'AIThinking').length;
+
+    // The JoinMatch a reconnect or reload sends: the flag is consumed, so only `stopped` blocks it.
+    const snapshot = await human.match.joinMatch(matchId, 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(snapshot.ai).toEqual({ side: 'BLACK', difficulty: 'MEDIUM', stopped: true });
+    expect(snapshot).toMatchObject({ status: 'IN_PROGRESS', turn: 'BLACK', version: 1 });
+    expect(types().filter((t) => t === 'AIThinking')).toHaveLength(thinkingBefore);
+    expect(events.filter((e) => e.type === 'MoveAccepted' && e.payload.actorType === 'AI')).toEqual(
+      [],
+    );
+  });
+
+  it('keeps searching on a later JoinMatch after a retryable failure', async () => {
+    const { shared, human, matchId, types } = await aiMatch();
+    shared.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fail');
+    await human.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_CANNON,
+      to: CENTRE,
+    });
+    await vi.waitFor(() => expect(types().at(-1)).toBe('AIError'));
+
+    const snapshot = await human.match.joinMatch(matchId, 1);
+
+    expect(snapshot.ai?.stopped).toBeUndefined();
+    await vi.waitFor(() => expect(types().at(-1)).toBe('MoveAccepted'));
+  });
+
   it('drops the AI result when the human resigns while it thinks', async () => {
     const shared = createMemoryStorage();
     const bus = createMemoryBus<MockEvent>();

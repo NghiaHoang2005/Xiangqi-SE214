@@ -207,7 +207,8 @@ export function MatchPage() {
   // UC-07: each is shown only while the match is still at its `version`.
   const [aiThinking, setAiThinking] = useState<AIThinkingPayload | null>(null);
   const [aiError, setAiError] = useState<AIErrorPayload | null>(null);
-  const [dismissedAiError, setDismissedAiError] = useState<AIErrorPayload | null>(null);
+  // `${kind}:${version}` of the AI error card the player closed.
+  const [dismissedAiError, setDismissedAiError] = useState<string | null>(null);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -318,10 +319,19 @@ export function MatchPage() {
     setAiError(null);
   }, []);
 
-  const acceptAiError = useCallback((event: AIErrorPayload) => {
-    setAiError(event);
-    setAiThinking(null);
-  }, []);
+  const acceptAiError = useCallback(
+    (event: AIErrorPayload) => {
+      setAiError(event);
+      setAiThinking(null);
+      // Not retryable: the server keeps `ai.stopped` from now on; mirror it so the card and the
+      // seat stay in the stopped state until the next snapshot carries it.
+      const current = matchRef.current;
+      if (!event.retryable && current?.ai && event.version >= current.version) {
+        commit({ ...current, ai: { ...current.ai, stopped: true } });
+      }
+    },
+    [commit],
+  );
 
   // ConnectionState events missed while offline are not replayed, so a deadline kept from
   // before could outlive the opponent's return. Cleared on the own loss, not on every
@@ -571,14 +581,20 @@ export function MatchPage() {
   const isLive = match.status === 'IN_PROGRESS';
   const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
   const aiTurn = isAiTurn(match);
-  const shownAiError = aiTurn && aiError?.version === match.version ? aiError : null;
+  // Stopped comes from the snapshot too, so a reload after a fatal AIError still shows it.
+  const aiStopped = aiTurn && match.ai?.stopped === true;
+  const aiFailed = aiTurn && aiError?.version === match.version;
+  const aiErrorKind = aiStopped ? 'stopped' : aiFailed ? 'retry' : null;
+  const aiErrorKey = aiErrorKind && `${aiErrorKind}:${match.version}`;
   const aiRetrying = aiThinking?.version === match.version && aiThinking.attempt === 2;
-  const aiBusy = aiTurn && !shownAiError;
-  const aiStatusText = shownAiError
-    ? 'Máy chưa trả lời'
-    : aiRetrying
-      ? 'Máy đang thử lại…'
-      : 'Máy đang nghĩ…';
+  const aiBusy = aiTurn && !aiErrorKind;
+  const aiStatusText = aiStopped
+    ? 'Máy đã ngừng'
+    : aiFailed
+      ? 'Máy chưa trả lời'
+      : aiRetrying
+        ? 'Máy đang thử lại…'
+        : 'Máy đang nghĩ…';
 
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
@@ -647,12 +663,12 @@ export function MatchPage() {
         </p>
       )}
 
-      {shownAiError && dismissedAiError !== shownAiError && (
+      {aiErrorKey && dismissedAiError !== aiErrorKey && (
         <AiErrorCard
-          retryable={shownAiError.retryable}
+          retryable={aiErrorKind === 'retry'}
           retryDisabled={!connected}
           onRetry={retryAi}
-          onClose={() => setDismissedAiError(shownAiError)}
+          onClose={() => setDismissedAiError(aiErrorKey)}
         />
       )}
 

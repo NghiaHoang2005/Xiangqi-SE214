@@ -124,6 +124,11 @@ export interface MatchSnapshot {
 export interface MatchAi {
   side: Side;
   difficulty: AiDifficulty;
+  /**
+   * True once an AIError with `retryable: false` was sent: the engine gives up on this match and
+   * no JoinMatch starts a new search, so a reload still shows the error. Absent means false.
+   */
+  stopped?: boolean;
 }
 
 export interface MatchResult {
@@ -154,7 +159,8 @@ export interface AIThinkingPayload {
 
 /**
  * UC-07: both attempts failed; nothing was committed and the AI clock keeps running (BR-24).
- * `retryable`: a JoinMatch from the human seat starts a new search.
+ * `retryable`: a JoinMatch from the human seat starts a new search. False: `MatchAi.stopped` is set
+ * and nothing restarts the engine for this match, not even the JoinMatch of a reconnect.
  */
 export interface AIErrorPayload {
   matchId: string;

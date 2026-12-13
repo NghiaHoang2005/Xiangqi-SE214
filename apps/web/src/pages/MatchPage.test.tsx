@@ -1177,4 +1177,30 @@ describe('MatchPage against the AI (US-34)', () => {
         .some((b) => !b.hasAttribute('disabled')),
     ).toBe(true);
   });
+
+  it('still shows the stopped AI after a reload, and the reload does not restart it', async () => {
+    const { human, matchId } = await startAiMatch(0);
+    sharedStorage.setItem(MOCK_AI_FAIL_NEXT_TURN_KEY, 'fatal');
+    await human.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: { file: 1, rank: 2 },
+      to: { file: 4, rank: 2 },
+    });
+    await vi.waitFor(async () =>
+      expect((await human.match.joinMatch(matchId)).ai?.stopped).toBe(true),
+    );
+
+    await openAs(human, matchId);
+
+    const card = await screen.findByRole('alert');
+    expect(within(card).getByText(/Máy không thể tiếp tục ván này/)).toBeTruthy();
+    expect(within(card).queryByRole('button', { name: 'Thử lại ngay' })).toBeNull();
+    const aiPanel = screen.getByRole('region', { name: /Thông tin đối thủ: Máy \(Vừa\)/ });
+    expect(within(aiPanel).getAllByText(/Máy đã ngừng/).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
 });
