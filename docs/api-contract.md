@@ -1,8 +1,8 @@
 # API contract: guest session, rooms, match start, moves
 
 Covers US-11 (SCRUM-72), US-13 (SCRUM-74), US-14 (SCRUM-75), the moves of US-20..22
-(SCRUM-81..83), the match end of US-17 / US-23 (SCRUM-78, SCRUM-84) and the AI turn of US-34
-(SCRUM-95).
+(SCRUM-81..83), the match end of US-17 / US-23 (SCRUM-78, SCRUM-84), the AI match setup of US-33
+and the AI turn of US-34 (SCRUM-95).
 The types live in `packages/shared` (`guest-session.ts`, `room.ts`, `match.ts`, `events.ts`, `errors.ts`);
 this page explains them. **If this page and the types disagree, the types win**: change the
 types first, then this page.
@@ -303,6 +303,22 @@ the offering seat cannot answer its own offer (`ACCESS_DENIED`); PVE answers `VA
 (E2, BR-23). `MatchSnapshot.drawOffer` carries the open offer so a reload shows it. Server side:
 SCRUM-176.
 
+### Creating an AI match — `CreateAIMatch`
+
+PVE only (UC-05, FR-28, FR-30, BR-21, AC-18). Request: `timeControl` (one of
+`TIME_CONTROL_PRESETS`), `preferredSide` (`RED`, `BLACK` or `RANDOM`, drawn by the server) and
+`difficulty` (`EASY`, `MEDIUM` or `HARD`). There is no room: the Ack is the `MatchSnapshot` of a new
+`IN_PROGRESS` match with `mode: 'PVE'` and `ai: { side, difficulty }`, and the client opens
+`/match/<matchId>` and sends `JoinMatch` as for any match. The AI seat's `players` entry carries a
+display nickname such as "Máy (Khó)".
+
+When the human plays Black, the AI's opening move is committed before the Ack (ply 1, version 1,
+`actorType: 'AI'`), so the snapshot already has the human to move and no `AIThinking` is sent.
+
+Errors: `VALIDATION_FAILED` with `details.field` and `details.allowed` for a value outside the
+lists above; `AI_UNAVAILABLE` (E2) when the engine cannot start, in which case no match is created.
+Client side: SCRUM-189.
+
 ### AI turn — `AIThinking`, `AIError`
 
 PVE only (UC-07, FR-29, BR-22..BR-25). SRS 9.3 lists `matchId; stateVersion; retryable;
@@ -353,7 +369,8 @@ PVE: the mock AI answers after 800 ms with a capture or a random legal move (not
 `localStorage.setItem('xq.mock.aiFailNextTurn', 'retry' | 'fail' | 'fatal')` makes the next AI
 turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry
 (`fatal` also sets `ai.stopped`, so no later `JoinMatch` restarts it).
-`storeAIMatch` seeds a PVE match until `CreateAIMatch` (SCRUM-189) is merged.
+`localStorage.setItem('xq.mock.aiUnavailable', '1')` makes `CreateAIMatch` answer `AI_UNAVAILABLE`.
+Tests can seed a PVE match directly with `storeAIMatch`, which builds it the same way.
 
 ## Flow
 

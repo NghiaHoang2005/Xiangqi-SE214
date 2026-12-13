@@ -2,6 +2,8 @@ import type {
   AIErrorPayload,
   AIThinkingPayload,
   ConnectionStatePayload,
+  CreateAIMatchRequest,
+  CreateAIMatchResult,
   DrawAnswer,
   DrawOfferPayload,
   CreateRoomRequest,
@@ -42,10 +44,13 @@ export interface RoomService {
   onMatchStarted(roomId: string, listener: (event: MatchStartedPayload) => void): () => void;
 }
 
+export type CreateAIMatchInput = Omit<CreateAIMatchRequest, 'requestId'>;
 export type SubmitMoveInput = Omit<SubmitMoveRequest, 'requestId'>;
 export type ResignInput = Omit<ResignRequest, 'requestId'>;
 
 export interface MatchService {
+  /** UC-05: creates a PVE match; if human chooses BLACK, AI RED commits its first move first. */
+  createAIMatch(input: CreateAIMatchInput): Promise<CreateAIMatchResult>;
   /** afterPly: last committed ply held locally; history then holds only the later moves. */
   joinMatch(matchId: string, afterPly?: number): Promise<JoinMatchResult>;
   submitMove(input: SubmitMoveInput): Promise<MoveAcceptedPayload>;

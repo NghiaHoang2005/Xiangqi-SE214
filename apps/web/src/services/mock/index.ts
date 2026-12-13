@@ -7,7 +7,12 @@ import { createMockSessionService } from './session';
 import { createMemoryStorage, type KeyValueStorage } from './util';
 
 export { createMemoryBus } from './bus';
-export { MOCK_AI_FAIL_NEXT_TURN_KEY, MOCK_REJECT_NEXT_MOVE_KEY, storeAIMatch } from './match';
+export {
+  MOCK_AI_FAIL_NEXT_TURN_KEY,
+  MOCK_AI_UNAVAILABLE_KEY,
+  MOCK_REJECT_NEXT_MOVE_KEY,
+  storeAIMatch,
+} from './match';
 export { MOCK_ERROR_CODES, type MockEvent } from './room';
 export { createMemoryStorage } from './util';
 

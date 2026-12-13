@@ -80,6 +80,7 @@ const room: RoomService = {
 };
 
 const match: MatchService = {
+  createAIMatch: (input) => request(ClientEvent.CreateAIMatch, input),
   joinMatch: (matchId, afterPly) =>
     request(ClientEvent.JoinMatch, afterPly === undefined ? { matchId } : { matchId, afterPly }),
   submitMove: (input) => request(ClientEvent.SubmitMove, input),

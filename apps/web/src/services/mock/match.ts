@@ -10,15 +10,19 @@ import {
   type Board,
 } from '@xiangqi/rules';
 import {
+  AI_DIFFICULTIES,
   ErrorCode,
   indexToSquare,
   isOnBoard,
+  isTimeControlPreset,
   MOVE_REJECTION_CODES,
+  SIDE_PREFERENCES,
+  TIME_CONTROL_PRESETS,
   type ActorType,
   type AiDifficulty,
   type CheckState,
-  type DrawOfferPayload,
   type ClockState,
+  type DrawOfferPayload,
   type GameEndedPayload,
   type GameMode,
   type JoinMatchResult,
@@ -35,11 +39,11 @@ import {
   type Square,
   type TimeControl,
 } from '@xiangqi/shared';
-import type { MatchService, SubmitMoveInput } from '../types';
+import type { CreateAIMatchInput, MatchService, SubmitMoveInput } from '../types';
 import type { MockBus } from './bus';
 import type { MockEvent } from './room';
 import type { StoredSession } from './session';
-import { delay, fail, withStoredTable, type KeyValueStorage } from './util';
+import { delay, fail, randomBase64Url, withStoredTable, type KeyValueStorage } from './util';
 
 export const MOCK_MATCHES_KEY = 'xq.mock.matches';
 
@@ -49,6 +53,9 @@ export const MOCK_MATCHES_KEY = 'xq.mock.matches';
  * illegal move itself.
  */
 export const MOCK_REJECT_NEXT_MOVE_KEY = 'xq.mock.rejectNextMove';
+
+/** Set this shared-storage key (e.g. `'1'`) to simulate E2 AI_UNAVAILABLE on CreateAIMatch. */
+export const MOCK_AI_UNAVAILABLE_KEY = 'xq.mock.aiUnavailable';
 
 /**
  * Set this shared-storage key and the next AI turn fails: `retry` fails the first attempt only,
@@ -123,17 +130,24 @@ export function storeStartedMatch(
  * A PVE match as CreateAIMatch leaves it: when the human plays Black, the AI's opening move is
  * already committed and no AIThinking is sent (docs/api-contract.md, AI turn).
  */
-export function storeAIMatch(
-  storage: KeyValueStorage,
-  input: {
-    matchId: string;
-    human: MatchPlayer;
-    humanSide: Side;
-    difficulty: AiDifficulty;
-    timeControl: TimeControl;
-    at: number;
-  },
-): Promise<void> {
+export function storeAIMatch(storage: KeyValueStorage, input: AIMatchInput): Promise<void> {
+  const match = buildAIMatch(input);
+  return withMatches(storage, (matches) => {
+    matches[input.matchId] = match;
+  });
+}
+
+interface AIMatchInput {
+  matchId: string;
+  human: MatchPlayer;
+  humanSide: Side;
+  difficulty: AiDifficulty;
+  timeControl: TimeControl;
+  at: number;
+}
+
+/** Shared by CreateAIMatch and storeAIMatch, so both leave the same PVE match behind. */
+function buildAIMatch(input: AIMatchInput): StoredMatch {
   const aiSide = otherSide(input.humanSide);
   const ai: MatchPlayer = { guestId: MOCK_AI_PLAYER_ID, nickname: AI_NAME[input.difficulty] };
   const initialMs = input.timeControl.initialMinutes * 60_000;
@@ -160,9 +174,7 @@ export function storeAIMatch(
     const opening = pickAiMove(createInitialPosition().board, 'RED')!;
     commitMove(match, 'RED', { ...opening, moveId: crypto.randomUUID() }, 'AI', input.at);
   }
-  return withMatches(storage, (matches) => {
-    matches[input.matchId] = match;
-  });
+  return match;
 }
 
 const otherSide = (side: Side): Side => (side === 'RED' ? 'BLACK' : 'RED');
@@ -501,6 +513,56 @@ export function createMockMatchService(opts: {
   }
 
   return {
+    async createAIMatch(input: CreateAIMatchInput) {
+      await delay(opts.latencyMs);
+      const guest = requireGuest();
+      if (!isTimeControlPreset(input.timeControl)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid timeControl', {
+          field: 'timeControl',
+          allowed: TIME_CONTROL_PRESETS,
+        });
+      }
+      if (!SIDE_PREFERENCES.includes(input.preferredSide)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid preferredSide', {
+          field: 'preferredSide',
+          allowed: SIDE_PREFERENCES,
+        });
+      }
+      if (!AI_DIFFICULTIES.includes(input.difficulty)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid difficulty', {
+          field: 'difficulty',
+          allowed: AI_DIFFICULTIES,
+        });
+      }
+      // E2: fail before creating any match record so no orphan PVE match is left behind.
+      if (opts.storage.getItem(MOCK_AI_UNAVAILABLE_KEY)) {
+        fail(ErrorCode.AI_UNAVAILABLE, 'AI engine unavailable');
+      }
+
+      const humanSide: Side =
+        input.preferredSide === 'RANDOM'
+          ? Math.random() < 0.5
+            ? 'RED'
+            : 'BLACK'
+          : input.preferredSide;
+      const at = now();
+      // Same builder as storeAIMatch: `ai` is set, so the AI turn, AIThinking/AIError and
+      // MatchAi.stopped all apply. Playing Black, the AI's opening move is already committed.
+      const stored = buildAIMatch({
+        matchId: randomBase64Url(16),
+        human: { guestId: guest.guestId, nickname: guest.nickname },
+        humanSide,
+        difficulty: input.difficulty,
+        timeControl: input.timeControl,
+        at,
+      });
+
+      return withMatches(opts.storage, (matches) => {
+        matches[stored.matchId] = stored;
+        return snapshotOf(stored, at);
+      });
+    },
+
     async joinMatch(matchId, afterPly = 0) {
       await delay(opts.latencyMs);
       const guest = requireGuest();

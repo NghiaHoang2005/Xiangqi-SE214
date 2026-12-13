@@ -41,6 +41,40 @@ async function aiMatch(humanSide: Side = 'RED', difficulty: AiDifficulty = 'MEDI
 }
 
 describe('mock AI turn (US-34)', () => {
+  it('plays the AI turn in a match made by CreateAIMatch', async () => {
+    const bus = createMemoryBus<MockEvent>();
+    const human = createMockServices({
+      latencyMs: 0,
+      aiThinkMs: 0,
+      sessionStorage: createMemoryStorage(),
+      sharedStorage: createMemoryStorage(),
+      bus,
+    });
+    await human.session.bootstrap();
+    const events: MockEvent[] = [];
+    bus.subscribe((event) => events.push(event));
+
+    const created = await human.match.createAIMatch({
+      timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+      preferredSide: 'RED',
+      difficulty: 'EASY',
+    });
+    expect(created.ai).toEqual({ side: 'BLACK', difficulty: 'EASY' });
+    await human.match.submitMove({
+      matchId: created.matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_CANNON,
+      to: CENTRE,
+    });
+
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('MoveAccepted'));
+    expect(events.map((e) => e.type)).toContain('AIThinking');
+    expect(events.at(-1)).toMatchObject({
+      payload: { actorType: 'AI', side: 'BLACK', version: 2 },
+    });
+  });
+
   it('describes the AI seat in the snapshot', async () => {
     const { human, matchId } = await aiMatch('RED', 'HARD');
     const snapshot = await human.match.joinMatch(matchId);
