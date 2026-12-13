@@ -1,7 +1,8 @@
 # API contract: guest session, rooms, match start, moves
 
 Covers US-11 (SCRUM-72), US-13 (SCRUM-74), US-14 (SCRUM-75), the moves of US-20..22
-(SCRUM-81..83) and the match end of US-17 / US-23 (SCRUM-78, SCRUM-84).
+(SCRUM-81..83), the match end of US-17 / US-23 (SCRUM-78, SCRUM-84) and the AI turn of US-34
+(SCRUM-95).
 The types live in `packages/shared` (`guest-session.ts`, `room.ts`, `match.ts`, `events.ts`, `errors.ts`);
 this page explains them. **If this page and the types disagree, the types win**: change the
 types first, then this page.
@@ -302,12 +303,57 @@ the offering seat cannot answer its own offer (`ACCESS_DENIED`); PVE answers `VA
 (E2, BR-23). `MatchSnapshot.drawOffer` carries the open offer so a reload shows it. Server side:
 SCRUM-176.
 
+### AI turn — `AIThinking`, `AIError`
+
+PVE only (UC-07, FR-29, BR-22..BR-25). SRS 9.3 lists `matchId; stateVersion; retryable;
+reasonCode?`; here `stateVersion` is `version`, as everywhere else in this contract.
+
+`MatchSnapshot.ai` is `{ side, difficulty, stopped? }` for PVE and absent or null otherwise. While the
+match is `IN_PROGRESS` and `turn === ai.side`, the AI is thinking: the client derives this from
+any snapshot (JoinMatch, reload, rejection), not only from the event.
+
+`AIThinkingPayload`: `matchId, version, side, attempt, startedAt`. Emitted to `match:<matchId>`
+right after the human move is committed and its `MoveAccepted` sent, before each search. `version`
+is the version the engine searches from. `attempt` is 1, then 2 for the single retry (UC-07 E2).
+When human picks Black, the opening AI move is committed inside `CreateAIMatch` and no event is sent.
+
+The result is an ordinary `MoveAccepted` with `actorType: 'AI'` and a server-generated `moveId`,
+re-validated by the Rules Engine first (BR-23). If the AI move ends the game, `GameEnded` follows.
+If the match ends while the engine is searching (timeout, resign), the result is discarded and
+only `GameEnded` is sent. The AI clock runs during the search (BR-24); the client keeps counting
+down the AI side as for any turn.
+
+`AIErrorPayload`: `matchId, version, side, retryable, reasonCode: 'AI_UNAVAILABLE'`. Emitted once
+when both attempts fail. Nothing is committed, the snapshot is unchanged and the AI clock keeps
+running, so an engine that never recovers loses on time (BR-14). With `retryable: true` the client
+shows the `AI_UNAVAILABLE` message with "Thử lại", which sends `JoinMatch` (with `afterPly`): if it is
+the AI's turn, no search is running and `ai.stopped` is not set, the server starts a new one and
+emits `AIThinking` again. The same rule restarts the AI turn after a server restart, and also after
+a reconnect, since the client re-sends `JoinMatch` then.
+
+`retryable: false` means the engine gives up on this match: the server stores `ai.stopped = true`
+before emitting the error and from then on starts no search for it, whatever sends `JoinMatch`
+(reconnect, reload, server restart). The match stays `IN_PROGRESS` with the AI to move, so its clock
+runs out (BR-14) unless the player resigns first. The client shows the message without "Thử lại"
+whenever `ai.stopped` is set and it is the AI's turn, so a reload shows it from the snapshot alone.
+
+Client rules: ignore an `AIThinking` or `AIError` whose `version` is lower than the local version
+or whose `matchId` is another match. Show the thinking state as text ("Máy đang nghĩ…", NFR-16)
+and keep the board locked; clear it on `MoveAccepted`, `GameEnded`, or `AIError`. Server side:
+SCRUM-191; client side: SCRUM-192.
+
 ### Mock backend
 
 `pnpm --filter @xiangqi/web dev:mock` plays both seats in two tabs. To try the rollback UI, run
 `localStorage.setItem('xq.mock.rejectNextMove', 'STALE_STATE')` (any `MOVE_REJECTION_CODES`
 value) in the console: the next `SubmitMove` is refused with that code. The mock checks the
 timeout only when a move or `JoinMatch` arrives.
+
+PVE: the mock AI answers after 800 ms with a capture or a random legal move (not the real engine).
+`localStorage.setItem('xq.mock.aiFailNextTurn', 'retry' | 'fail' | 'fatal')` makes the next AI
+turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry
+(`fatal` also sets `ai.stopped`, so no later `JoinMatch` restarts it).
+`storeAIMatch` seeds a PVE match until `CreateAIMatch` (SCRUM-189) is merged.
 
 ## Flow
 

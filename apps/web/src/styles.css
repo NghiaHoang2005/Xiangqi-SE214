@@ -528,6 +528,12 @@ a:focus-visible {
   display: none;
 }
 
+.corner-dock-pinned {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
 .corner-dock .match-conn-stack {
   position: static;
   max-width: 100%;
@@ -1527,6 +1533,12 @@ a:focus-visible {
 
 .match-result-card {
   border-left: 4px solid var(--accent);
+}
+
+/* PVE: the AI is to move, so the board waits (UC-07) */
+.match-board-card.is-ai-turn .board-piece-token,
+.match-board-card.is-ai-turn circle[data-testid^='square-'] {
+  cursor: progress;
 }
 
 .result-dialog-body {
@@ -2663,6 +2675,11 @@ a:focus-visible {
 
 .match-conn-retry:hover {
   border-color: var(--danger-strong);
+}
+
+.match-conn-retry:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .match-conn-status {

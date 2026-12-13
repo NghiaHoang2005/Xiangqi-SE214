@@ -5,6 +5,8 @@ import {
   isMoveRejection,
   MOVE_REJECTION_CODES,
   squareToIndex,
+  type AIErrorPayload,
+  type AIThinkingPayload,
   type ConnectionStatePayload,
   type DrawAnswer,
   type DrawOfferPayload,
@@ -30,11 +32,13 @@ import {
   applyGameEnded,
   applyMoveAccepted,
   applySnapshot,
+  isAiTurn,
   missingPieces,
   sideOf,
   type MatchState,
 } from '../match/matchState';
 import { Button, Dialog, useOptionalToast, type ToastItem } from '../components/ui';
+import { AiErrorCard } from '../components/match/AiErrorCard';
 import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { ResultDialog } from '../components/match/ResultDialog';
@@ -200,6 +204,11 @@ export function MatchPage() {
   const [drawBusy, setDrawBusy] = useState(false);
   const [confirmResign, setConfirmResign] = useState(false);
   const [resigning, setResigning] = useState(false);
+  // UC-07: each is shown only while the match is still at its `version`.
+  const [aiThinking, setAiThinking] = useState<AIThinkingPayload | null>(null);
+  const [aiError, setAiError] = useState<AIErrorPayload | null>(null);
+  // `${kind}:${version}` of the AI error card the player closed.
+  const [dismissedAiError, setDismissedAiError] = useState<string | null>(null);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -305,6 +314,25 @@ export function MatchPage() {
     [toast, guestId],
   );
 
+  const acceptAiThinking = useCallback((event: AIThinkingPayload) => {
+    setAiThinking(event);
+    setAiError(null);
+  }, []);
+
+  const acceptAiError = useCallback(
+    (event: AIErrorPayload) => {
+      setAiError(event);
+      setAiThinking(null);
+      // Not retryable: the server keeps `ai.stopped` from now on; mirror it so the card and the
+      // seat stay in the stopped state until the next snapshot carries it.
+      const current = matchRef.current;
+      if (!event.retryable && current?.ai && event.version >= current.version) {
+        commit({ ...current, ai: { ...current.ai, stopped: true } });
+      }
+    },
+    [commit],
+  );
+
   // ConnectionState events missed while offline are not replayed, so a deadline kept from
   // before could outlive the opponent's return. Cleared on the own loss, not on every
   // JoinMatch: a resync while still connected (NFR-06) misses no event.
@@ -320,11 +348,15 @@ export function MatchPage() {
     const offEnd = service.onGameEnded(matchId, acceptGameEnded);
     const offConnection = service.onConnectionState(matchId, acceptConnectionState);
     const offDraw = service.onDrawOffer(matchId, acceptDrawOffer);
+    const offAiThinking = service.onAIThinking(matchId, acceptAiThinking);
+    const offAiError = service.onAIError(matchId, acceptAiError);
     return () => {
       offMove();
       offEnd();
       offConnection();
       offDraw();
+      offAiThinking();
+      offAiError();
     };
   }, [
     matchId,
@@ -334,6 +366,8 @@ export function MatchPage() {
     acceptGameEnded,
     acceptConnectionState,
     acceptDrawOffer,
+    acceptAiThinking,
+    acceptAiError,
   ]);
 
   // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
@@ -508,6 +542,12 @@ export function MatchPage() {
 
   const flipBoard = () => setFlipped((f) => !f);
 
+  // The server starts a new search when JoinMatch finds the AI to move (contract, AI turn).
+  const retryAi = () => {
+    setAiError(null);
+    resync();
+  };
+
   if (!match || seatLost) {
     return (
       <section className="page room-join" aria-busy={failure ? undefined : 'true'}>
@@ -540,6 +580,21 @@ export function MatchPage() {
   const serverTurn = match.position.turn;
   const isLive = match.status === 'IN_PROGRESS';
   const inCheck = match.checkState === 'CHECK' || match.checkState === 'CHECKMATE';
+  const aiTurn = isAiTurn(match);
+  // Stopped comes from the snapshot too, so a reload after a fatal AIError still shows it.
+  const aiStopped = aiTurn && match.ai?.stopped === true;
+  const aiFailed = aiTurn && aiError?.version === match.version;
+  const aiErrorKind = aiStopped ? 'stopped' : aiFailed ? 'retry' : null;
+  const aiErrorKey = aiErrorKind && `${aiErrorKind}:${match.version}`;
+  const aiRetrying = aiThinking?.version === match.version && aiThinking.attempt === 2;
+  const aiBusy = aiTurn && !aiErrorKind;
+  const aiStatusText = aiStopped
+    ? 'Máy đã ngừng'
+    : aiFailed
+      ? 'Máy chưa trả lời'
+      : aiRetrying
+        ? 'Máy đang thử lại…'
+        : 'Máy đang nghĩ…';
 
   const renderSeat = (side: Side) => {
     const isSelf = side === mySide;
@@ -549,11 +604,15 @@ export function MatchPage() {
     }));
     return (
       <PlayerPanel
-        name={match.players[side].nickname ?? (isSelf ? 'Bạn' : SEAT_FALLBACK_NAME[side])}
+        name={
+          match.players[side].nickname ??
+          (isSelf ? 'Bạn' : match.ai?.side === side ? 'Máy' : SEAT_FALLBACK_NAME[side])
+        }
         side={side}
         isSelf={isSelf}
         // The server turn, like the running clock: a pending move has not passed the turn yet.
         isCurrentTurn={isLive && serverTurn === side}
+        turnLabel={aiTurn && match.ai?.side === side ? aiStatusText : undefined}
         clockText={formatClock(clocks[side === 'RED' ? 'redMs' : 'blackMs'])}
         inCheck={inCheck && serverTurn === side}
         capturedPieces={captured}
@@ -604,10 +663,20 @@ export function MatchPage() {
         </p>
       )}
 
+      {aiErrorKey && dismissedAiError !== aiErrorKey && (
+        <AiErrorCard
+          retryable={aiErrorKind === 'retry'}
+          retryDisabled={!connected}
+          onRetry={retryAi}
+          onClose={() => setDismissedAiError(aiErrorKey)}
+        />
+      )}
+
       <div className="match-layout">
         <div
-          className={`match-board-card ${finished ? 'is-locked' : ''}`.trim()}
+          className={`match-board-card ${finished ? 'is-locked' : ''} ${aiBusy ? 'is-ai-turn' : ''}`.trim()}
           data-locked={finished ? 'true' : undefined}
+          aria-busy={aiBusy ? 'true' : undefined}
         >
           {renderSeat(otherSide(bottomSide))}
           <XiangqiBoard
@@ -641,6 +710,8 @@ export function MatchPage() {
                   <strong>Ván đấu đã kết thúc</strong>
                 ) : submitting ? (
                   'Đang gửi nước đi…'
+                ) : aiBusy ? (
+                  <strong>{aiStatusText}</strong>
                 ) : (
                   inCheck && <strong>{SIDE_NAME[serverTurn]} đang bị chiếu</strong>
                 )}

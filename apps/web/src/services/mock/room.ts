@@ -7,6 +7,8 @@ import {
   SIDE_PREFERENCES,
   SIDES,
   TIME_CONTROL_PRESETS,
+  type AIErrorPayload,
+  type AIThinkingPayload,
   type ConnectionStatePayload,
   type DrawOfferPayload,
   type GameEndedPayload,
@@ -48,7 +50,9 @@ export type MockEvent =
   | { type: 'MoveAccepted'; payload: MoveAcceptedPayload }
   | { type: 'GameEnded'; payload: GameEndedPayload }
   | { type: 'ConnectionState'; payload: ConnectionStatePayload }
-  | { type: 'DrawOffer'; payload: DrawOfferPayload };
+  | { type: 'DrawOffer'; payload: DrawOfferPayload }
+  | { type: 'AIThinking'; payload: AIThinkingPayload }
+  | { type: 'AIError'; payload: AIErrorPayload };
 
 type RoomTable = Record<string, StoredRoom>;
 

@@ -13,6 +13,8 @@ export interface PlayerPanelProps {
   side: Side;
   isSelf?: boolean;
   isCurrentTurn: boolean;
+  /** Replaces "Lượt của bạn" / "Lượt đối thủ", e.g. "Máy đang nghĩ…" in PVE (UC-07). */
+  turnLabel?: string;
   connectionState?: ConnectionState;
   clockText: string;
   isLowTime?: boolean;
@@ -43,6 +45,7 @@ export function PlayerPanel({
   side,
   isSelf = false,
   isCurrentTurn,
+  turnLabel,
   connectionState = 'CONNECTED',
   clockText,
   isLowTime = false,
@@ -53,6 +56,7 @@ export function PlayerPanel({
   const sideMeta = SIDE_META[side];
   const roleLabel = isSelf ? sideMeta.label : 'Đối thủ';
   const showConnectionBadge = connectionState !== 'CONNECTED';
+  const turnText = turnLabel ?? (isSelf ? 'Lượt của bạn' : 'Lượt đối thủ');
 
   return (
     <section
@@ -79,7 +83,7 @@ export function PlayerPanel({
                 icon="●"
                 className="player-turn-badge player-turn-desktop"
               >
-                {isSelf ? 'Lượt của bạn' : 'Lượt đối thủ'}
+                {turnText}
               </Badge>
             )}
 
@@ -110,7 +114,7 @@ export function PlayerPanel({
                 icon="●"
                 className="player-turn-badge player-turn-mobile"
               >
-                {isSelf ? 'Lượt của bạn' : 'Lượt đối thủ'}
+                {turnText}
               </Badge>
             )}
             {capturedPieces.length > 0 && (

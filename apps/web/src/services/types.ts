@@ -1,4 +1,6 @@
 import type {
+  AIErrorPayload,
+  AIThinkingPayload,
   ConnectionStatePayload,
   DrawAnswer,
   DrawOfferPayload,
@@ -56,6 +58,9 @@ export interface MatchService {
   onMoveAccepted(matchId: string, listener: (move: MoveAcceptedPayload) => void): () => void;
   onGameEnded(matchId: string, listener: (end: GameEndedPayload) => void): () => void;
   onConnectionState(matchId: string, listener: (state: ConnectionStatePayload) => void): () => void;
+  /** UC-07, PVE only. */
+  onAIThinking(matchId: string, listener: (event: AIThinkingPayload) => void): () => void;
+  onAIError(matchId: string, listener: (event: AIErrorPayload) => void): () => void;
 }
 
 export interface Services {

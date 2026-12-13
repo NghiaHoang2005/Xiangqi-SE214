@@ -1,4 +1,5 @@
 import {
+  createInitialPosition,
   generateLegalMoves,
   getPiece,
   isInCheck,
@@ -13,19 +14,26 @@ import {
   indexToSquare,
   isOnBoard,
   MOVE_REJECTION_CODES,
+  type ActorType,
+  type AiDifficulty,
   type CheckState,
   type DrawOfferPayload,
   type ClockState,
   type GameEndedPayload,
+  type GameMode,
   type JoinMatchResult,
   type LastMove,
+  type MatchAi,
+  type MatchPlayer,
   type MatchResult,
   type MatchSnapshot,
   type MatchStartedPayload,
   type MoveAcceptedPayload,
   type MoveRejectionCode,
+  type PieceType,
   type Side,
   type Square,
+  type TimeControl,
 } from '@xiangqi/shared';
 import type { MatchService, SubmitMoveInput } from '../types';
 import type { MockBus } from './bus';
@@ -42,7 +50,28 @@ export const MOCK_MATCHES_KEY = 'xq.mock.matches';
  */
 export const MOCK_REJECT_NEXT_MOVE_KEY = 'xq.mock.rejectNextMove';
 
-export interface StoredMatch extends Omit<MatchStartedPayload, 'roomId' | 'clocks' | 'startedAt'> {
+/**
+ * Set this shared-storage key and the next AI turn fails: `retry` fails the first attempt only,
+ * `fail` both (AIError, retryable), `fatal` both (AIError, not retryable).
+ */
+export const MOCK_AI_FAIL_NEXT_TURN_KEY = 'xq.mock.aiFailNextTurn';
+
+const AI_FAILURES = ['retry', 'fail', 'fatal'] as const;
+type AiFailure = (typeof AI_FAILURES)[number];
+
+export const MOCK_AI_PLAYER_ID = 'ai';
+
+const AI_NAME: Record<AiDifficulty, string> = {
+  EASY: 'Máy (Dễ)',
+  MEDIUM: 'Máy (Vừa)',
+  HARD: 'Máy (Khó)',
+};
+
+export interface StoredMatch extends Omit<
+  MatchStartedPayload,
+  'roomId' | 'clocks' | 'startedAt' | 'mode'
+> {
+  mode: GameMode;
   status: MatchSnapshot['status'];
   /** Remaining time of both sides when the current turn started. */
   clocks: ClockState;
@@ -55,6 +84,8 @@ export interface StoredMatch extends Omit<MatchStartedPayload, 'roomId' | 'clock
   moves: Record<string, MoveAcceptedPayload>;
   /** The open draw offer (UC-09); optional so matches stored before it still load. */
   drawOffer?: DrawOfferPayload | null;
+  /** PVE only. */
+  ai?: MatchAi | null;
 }
 
 type MatchTable = Record<string, StoredMatch>;
@@ -85,6 +116,52 @@ export function storeStartedMatch(
       endedAt: null,
       moves: {},
     };
+  });
+}
+
+/**
+ * A PVE match as CreateAIMatch leaves it: when the human plays Black, the AI's opening move is
+ * already committed and no AIThinking is sent (docs/api-contract.md, AI turn).
+ */
+export function storeAIMatch(
+  storage: KeyValueStorage,
+  input: {
+    matchId: string;
+    human: MatchPlayer;
+    humanSide: Side;
+    difficulty: AiDifficulty;
+    timeControl: TimeControl;
+    at: number;
+  },
+): Promise<void> {
+  const aiSide = otherSide(input.humanSide);
+  const ai: MatchPlayer = { guestId: MOCK_AI_PLAYER_ID, nickname: AI_NAME[input.difficulty] };
+  const initialMs = input.timeControl.initialMinutes * 60_000;
+  const match: StoredMatch = {
+    matchId: input.matchId,
+    mode: 'PVE',
+    version: 0,
+    timeControl: { ...input.timeControl },
+    turn: 'RED',
+    fen: toFen(createInitialPosition()),
+    players:
+      input.humanSide === 'RED' ? { RED: input.human, BLACK: ai } : { RED: ai, BLACK: input.human },
+    status: 'IN_PROGRESS',
+    clocks: { redMs: initialMs, blackMs: initialMs },
+    turnStartedAt: input.at,
+    checkState: 'NONE',
+    lastMove: null,
+    result: null,
+    endedAt: null,
+    moves: {},
+    ai: { side: aiSide, difficulty: input.difficulty },
+  };
+  if (aiSide === 'RED') {
+    const opening = pickAiMove(createInitialPosition().board, 'RED')!;
+    commitMove(match, 'RED', { ...opening, moveId: crypto.randomUUID() }, 'AI', input.at);
+  }
+  return withMatches(storage, (matches) => {
+    matches[input.matchId] = match;
   });
 }
 
@@ -155,6 +232,7 @@ function snapshotOf(match: StoredMatch, at: number): MatchSnapshot {
     serverTime: new Date(at).toISOString(),
     result: match.result && { ...match.result },
     drawOffer: match.drawOffer ? { ...match.drawOffer } : null,
+    ai: match.ai ? { ...match.ai } : null,
   };
 }
 
@@ -168,15 +246,106 @@ function gameEndedOf(match: StoredMatch): GameEndedPayload {
   };
 }
 
+interface Committed {
+  ack: MoveAcceptedPayload;
+  ended: GameEndedPayload | null;
+  /** An open draw offer that this move made void (FR-17, UC-09 A2). */
+  expiredOffer?: DrawOfferPayload;
+}
+
+/** Applies a move already checked legal for `side`. */
+function commitMove(
+  match: StoredMatch,
+  side: Side,
+  move: { moveId: string; from: Square; to: Square },
+  actorType: ActorType,
+  at: number,
+): Committed {
+  const { board } = parseFen(match.fen);
+  const piece = getPiece(board, move.from);
+  const capture = getPiece(board, move.to);
+  const next = setPiece(setPiece(board, move.from, null), move.to, piece);
+  const turn = otherSide(side);
+  const position = { board: next, turn };
+  const checkState = checkStateFor(next, turn);
+  const clocks = liveClocks(match, at);
+  clocks[clockKey(side)] += match.timeControl.incrementSeconds * 1000;
+
+  match.version += 1;
+  match.turn = turn;
+  match.fen = toFen(position);
+  match.clocks = clocks;
+  match.turnStartedAt = at;
+  match.checkState = checkState;
+  match.lastMove = { from: { ...move.from }, to: { ...move.to } };
+
+  const ack: MoveAcceptedPayload = {
+    matchId: match.matchId,
+    moveId: move.moveId,
+    ply: Object.keys(match.moves).length + 1,
+    version: match.version,
+    actorType,
+    side,
+    from: { ...move.from },
+    to: { ...move.to },
+    capture: capture && { ...capture },
+    turn,
+    checkState,
+    fen: match.fen,
+    stateHash: stateHash(position),
+    clocks: { ...clocks },
+    committedAt: new Date(at).toISOString(),
+  };
+  match.moves[move.moveId] = ack;
+  const expiredOffer = match.drawOffer
+    ? { ...match.drawOffer, status: 'EXPIRED' as const, version: match.version }
+    : undefined;
+  match.drawOffer = null;
+
+  let ended: GameEndedPayload | null = null;
+  // BR-12, BR-13: checkmate and stalemate both lose for the side that cannot move.
+  if (checkState === 'CHECKMATE' || checkState === 'STALEMATE') {
+    finish(match, { winner: side, endReason: checkState }, clocks, at);
+    ended = gameEndedOf(match);
+  }
+  return { ack, ended, expiredOffer };
+}
+
+const isAiTurn = (match: StoredMatch) =>
+  match.status === 'IN_PROGRESS' && match.ai != null && match.turn === match.ai.side;
+
+/** The AI is to move and has not given up on this match (MatchAi.stopped). */
+const canAiSearch = (match: StoredMatch) => isAiTurn(match) && match.ai?.stopped !== true;
+
+const PIECE_VALUE: Record<PieceType, number> = {
+  GENERAL: 1000,
+  CHARIOT: 9,
+  CANNON: 4.5,
+  HORSE: 4,
+  ELEPHANT: 2,
+  ADVISOR: 2,
+  SOLDIER: 1,
+};
+
+/** Not the real engine: takes the most valuable capture, otherwise a random legal move. */
+function pickAiMove(board: Board, side: Side): { from: Square; to: Square } | null {
+  const moves = board.flatMap((piece, index) => {
+    if (piece?.side !== side) return [];
+    const from = indexToSquare(index);
+    return generateLegalMoves(board, from).map((to) => ({ from, to }));
+  });
+  if (moves.length === 0) return null;
+  const gain = (m: { to: Square }) => {
+    const target = getPiece(board, m.to);
+    return target ? PIECE_VALUE[target.type] : 0;
+  };
+  const best = Math.max(...moves.map(gain));
+  const candidates = moves.filter((m) => gain(m) === best);
+  return candidates[Math.floor(Math.random() * candidates.length)]!;
+}
+
 type Decision =
-  | {
-      kind: 'accepted';
-      ack: MoveAcceptedPayload;
-      replayed: boolean;
-      ended: GameEndedPayload | null;
-      /** An open draw offer that this move made void (FR-17, UC-09 A2). */
-      expiredOffer?: DrawOfferPayload;
-    }
+  | ({ kind: 'accepted'; replayed: boolean } & Committed)
   | {
       kind: 'rejected';
       code: MoveRejectionCode;
@@ -189,6 +358,8 @@ export function createMockMatchService(opts: {
   bus: MockBus<MockEvent>;
   currentGuest: () => StoredSession | null;
   latencyMs: number;
+  /** How long the mock AI "thinks" before each attempt. */
+  aiThinkMs?: number;
   now?: () => number;
 }): MatchService {
   const now = opts.now ?? Date.now;
@@ -258,52 +429,75 @@ export function createMockMatchService(opts: {
       return reject(ErrorCode.MOVE_ILLEGAL);
     }
 
-    const capture = getPiece(board, input.to);
-    const next = setPiece(setPiece(board, input.from, null), input.to, piece);
-    const turn = otherSide(side);
-    const position = { board: next, turn };
-    const checkState = checkStateFor(next, turn);
-    const clocks = liveClocks(match, at);
-    clocks[clockKey(side)] += match.timeControl.incrementSeconds * 1000;
+    return { kind: 'accepted', replayed: false, ...commitMove(match, side, input, 'HUMAN', at) };
+  }
 
-    match.version += 1;
-    match.turn = turn;
-    match.fen = toFen(position);
-    match.clocks = clocks;
-    match.turnStartedAt = at;
-    match.checkState = checkState;
-    match.lastMove = { from: { ...input.from }, to: { ...input.to } };
+  function takeAiFailure(): AiFailure | null {
+    const value = opts.storage.getItem(MOCK_AI_FAIL_NEXT_TURN_KEY);
+    if (!value) return null;
+    opts.storage.removeItem(MOCK_AI_FAIL_NEXT_TURN_KEY);
+    return (AI_FAILURES as readonly string[]).includes(value) ? (value as AiFailure) : null;
+  }
 
-    const ack: MoveAcceptedPayload = {
-      matchId: match.matchId,
-      moveId: input.moveId,
-      ply: Object.keys(match.moves).length + 1,
-      version: match.version,
-      actorType: 'HUMAN',
-      side,
-      from: { ...input.from },
-      to: { ...input.to },
-      capture: capture && { ...capture },
-      turn,
-      checkState,
-      fen: match.fen,
-      stateHash: stateHash(position),
-      clocks: { ...clocks },
-      committedAt: new Date(at).toISOString(),
-    };
-    match.moves[input.moveId] = ack;
-    const expiredOffer = match.drawOffer
-      ? { ...match.drawOffer, status: 'EXPIRED' as const, version: match.version }
-      : undefined;
-    match.drawOffer = null;
+  const aiTurnsRunning = new Set<string>();
 
-    let ended: GameEndedPayload | null = null;
-    // BR-12, BR-13: checkmate and stalemate both lose for the side that cannot move.
-    if (checkState === 'CHECKMATE' || checkState === 'STALEMATE') {
-      finish(match, { winner: side, endReason: checkState }, clocks, at);
-      ended = gameEndedOf(match);
+  /** UC-07: AIThinking per attempt, one retry (E2), then MoveAccepted or AIError. */
+  async function playAiTurn(matchId: string): Promise<void> {
+    if (aiTurnsRunning.has(matchId)) return;
+    aiTurnsRunning.add(matchId);
+    try {
+      const failure = takeAiFailure();
+      for (const attempt of [1, 2] as const) {
+        const start = await withMatches(opts.storage, (matches) => {
+          const match = matches[matchId];
+          return match && canAiSearch(match) ? { version: match.version, side: match.turn } : null;
+        });
+        if (!start) return;
+        opts.bus.publish({
+          type: 'AIThinking',
+          payload: { matchId, ...start, attempt, startedAt: new Date(now()).toISOString() },
+        });
+        await delay(opts.aiThinkMs ?? 0);
+        if (failure === 'fail' || failure === 'fatal' || (failure === 'retry' && attempt === 1)) {
+          continue;
+        }
+
+        const outcome = await withMatches(opts.storage, (matches) => {
+          const match = matches[matchId];
+          // The match moved on while thinking (resign, timeout): the result is dropped.
+          if (!match || !isAiTurn(match) || match.version !== start.version) return null;
+          const at = now();
+          if (finishIfFlagged(match, at)) return { ack: null, ended: gameEndedOf(match) };
+          const move = pickAiMove(parseFen(match.fen).board, start.side);
+          if (!move) return null;
+          return commitMove(match, start.side, { ...move, moveId: crypto.randomUUID() }, 'AI', at);
+        });
+        if (outcome?.ack) opts.bus.publish({ type: 'MoveAccepted', payload: outcome.ack });
+        if (outcome?.ended) opts.bus.publish({ type: 'GameEnded', payload: outcome.ended });
+        return;
+      }
+
+      const failed = await withMatches(opts.storage, (matches) => {
+        const match = matches[matchId];
+        if (!match || !canAiSearch(match)) return null;
+        // Not retryable: persisted, so no later JoinMatch (retry, reconnect, reload) searches again.
+        if (failure === 'fatal') match.ai = { ...match.ai!, stopped: true };
+        return { version: match.version, side: match.turn };
+      });
+      if (failed) {
+        opts.bus.publish({
+          type: 'AIError',
+          payload: {
+            matchId,
+            ...failed,
+            retryable: failure !== 'fatal',
+            reasonCode: ErrorCode.AI_UNAVAILABLE,
+          },
+        });
+      }
+    } finally {
+      aiTurnsRunning.delete(matchId);
     }
-    return { kind: 'accepted', ack, replayed: false, ended, expiredOffer };
   }
 
   return {
@@ -326,6 +520,15 @@ export function createMockMatchService(opts: {
         return { result, ended: flagged ? gameEndedOf(match) : null };
       });
       if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
+      // Also the retry after AIError, and the resume after a restart (contract, AI turn);
+      // never once the AI has stopped (AIError not retryable).
+      if (
+        result.status === 'IN_PROGRESS' &&
+        result.turn === result.ai?.side &&
+        !result.ai.stopped
+      ) {
+        void playAiTurn(matchId);
+      }
       return result;
     },
 
@@ -348,6 +551,9 @@ export function createMockMatchService(opts: {
         }
       }
       if (decision.ended) opts.bus.publish({ type: 'GameEnded', payload: decision.ended });
+      if (decision.kind === 'accepted' && !decision.replayed && !decision.ended) {
+        void playAiTurn(input.matchId);
+      }
       if (decision.kind === 'accepted') return decision.ack;
       return fail(decision.code, `Move rejected: ${decision.code}`, {
         moveId: input.moveId,
@@ -454,6 +660,18 @@ export function createMockMatchService(opts: {
     onConnectionState: (matchId, listener) =>
       opts.bus.subscribe((event) => {
         if (event.type === 'ConnectionState' && event.payload.matchId === matchId) {
+          listener(event.payload);
+        }
+      }),
+    onAIThinking: (matchId, listener) =>
+      opts.bus.subscribe((event) => {
+        if (event.type === 'AIThinking' && event.payload.matchId === matchId) {
+          listener(event.payload);
+        }
+      }),
+    onAIError: (matchId, listener) =>
+      opts.bus.subscribe((event) => {
+        if (event.type === 'AIError' && event.payload.matchId === matchId) {
           listener(event.payload);
         }
       }),

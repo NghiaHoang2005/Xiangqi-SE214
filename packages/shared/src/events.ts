@@ -70,6 +70,8 @@ export interface ServerEventPayloads {
   RoomUpdated: import('./room').RoomUpdatedPayload;
   MatchStarted: import('./room').MatchStartedPayload;
   MoveAccepted: import('./match').MoveAcceptedPayload;
+  AIThinking: import('./match').AIThinkingPayload;
+  AIError: import('./match').AIErrorPayload;
   GameEnded: import('./match').GameEndedPayload;
   DrawOffer: import('./match').DrawOfferPayload;
   ConnectionState: import('./match').ConnectionStatePayload;
