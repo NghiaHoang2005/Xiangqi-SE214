@@ -8,6 +8,7 @@ export const paths = {
   history: '/history',
   replay: (matchId = ':matchId') => `/history/${matchId}`,
   login: '/login',
+  register: '/register',
   ranked: '/ranked',
   leaderboard: '/leaderboard',
 } as const;

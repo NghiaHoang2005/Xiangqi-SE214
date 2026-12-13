@@ -96,6 +96,10 @@ const match: MatchService = {
     onScopedEvent('matchId', ServerEvent.GameEnded, matchId, listener),
   onConnectionState: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.ConnectionState, matchId, listener),
+  onAIThinking: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.AIThinking, matchId, listener),
+  onAIError: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.AIError, matchId, listener),
 };
 
 export function createRealServices(): Services {

@@ -11,29 +11,11 @@ export { AiSetupPage } from './AiSetupPage';
 
 export { MatchPage } from './MatchPage';
 
-export const HistoryPage = () => (
-  <PlaceholderPage
-    title="Lịch sử ván"
-    description="Các ván đã chơi trong 30 ngày, theo chế độ và kết quả."
-    story="US-35"
-  />
-);
+export { HistoryPage } from './history/HistoryPage';
 
-export const ReplayPage = () => (
-  <PlaceholderPage
-    title="Xem lại ván"
-    description="Tua lại ván theo từng nước, bàn chỉ đọc."
-    story="US-36"
-  />
-);
+export { ReplayPage } from './replay/ReplayPage';
 
-export const LoginPage = () => (
-  <PlaceholderPage
-    title="Đăng nhập"
-    description="Đăng nhập hoặc đăng ký bằng email để đấu xếp hạng."
-    story="US-38, US-39"
-  />
-);
+export { LoginPage } from './auth/LoginPage';
 
 export const RankedPage = () => (
   <PlaceholderPage
@@ -59,3 +41,5 @@ export const NotFoundPage = () => (
     </p>
   </section>
 );
+
+export { RegisterPage } from './auth/RegisterPage';

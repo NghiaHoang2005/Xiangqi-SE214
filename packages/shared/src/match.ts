@@ -125,6 +125,18 @@ export interface MatchSnapshot {
   result: MatchResult | null;
   /** The open draw offer, so a reload still shows it (UC-09). Absent or null when none. */
   drawOffer?: DrawOfferPayload | null;
+  /** PVE only: the engine's seat. The AI is thinking whenever `turn === ai.side` in progress. */
+  ai?: MatchAi | null;
+}
+
+export interface MatchAi {
+  side: Side;
+  difficulty: AiDifficulty;
+  /**
+   * True once an AIError with `retryable: false` was sent: the engine gives up on this match and
+   * no JoinMatch starts a new search, so a reload still shows the error. Absent means false.
+   */
+  stopped?: boolean;
 }
 
 export interface MatchResult {
@@ -138,6 +150,32 @@ export interface GameEndedPayload extends MatchResult {
   version: number;
   clocks: ClockState;
   endedAt: string;
+}
+
+/**
+ * UC-07: the engine started searching from `version` (SRS 9.3 `stateVersion`). Sent to the match
+ * room before every attempt; the move arrives as MoveAccepted with `actorType: 'AI'`.
+ */
+export interface AIThinkingPayload {
+  matchId: string;
+  version: number;
+  side: Side;
+  /** 1, then 2 for the single retry (UC-07 E2). */
+  attempt: 1 | 2;
+  startedAt: string;
+}
+
+/**
+ * UC-07: both attempts failed; nothing was committed and the AI clock keeps running (BR-24).
+ * `retryable`: a JoinMatch from the human seat starts a new search. False: `MatchAi.stopped` is set
+ * and nothing restarts the engine for this match, not even the JoinMatch of a reconnect.
+ */
+export interface AIErrorPayload {
+  matchId: string;
+  version: number;
+  side: Side;
+  retryable: boolean;
+  reasonCode: Extract<ErrorCode, 'AI_UNAVAILABLE'>;
 }
 
 // ---- Rejection --------------------------------------------------------------------------

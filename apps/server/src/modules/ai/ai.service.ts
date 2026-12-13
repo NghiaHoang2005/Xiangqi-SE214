@@ -1,36 +1,26 @@
 import { Injectable } from '@nestjs/common';
-import { evaluateGameEnd, generateLegalMoves, setPiece, type Position } from '@xiangqi/rules';
-import { indexToSquare, type Square } from '@xiangqi/shared';
+import { evaluateGameEnd, type Position } from '@xiangqi/rules';
 import { evaluatePosition } from './evaluation';
+import { legalMoves, playMove, type AiMove } from './moves';
 
-export interface AiMove {
-  from: Square;
-  to: Square;
-}
+export type { AiMove } from './moves';
 
 @Injectable()
 export class AiService {
   /** Score the positions after one legal move for Position.turn (CFG-14). */
-  chooseEasyMove({ board, turn }: Position): AiMove | null {
-    const opponent = turn === 'RED' ? 'BLACK' : 'RED';
+  chooseEasyMove(position: Position): AiMove | null {
     let bestMove: AiMove | null = null;
     let bestScore = -Infinity;
 
-    for (const [index, piece] of board.entries()) {
-      if (piece?.side !== turn) continue;
-      const from = indexToSquare(index);
-      for (const to of generateLegalMoves(board, from)) {
-        const next = setPiece(setPiece(board, from, null), to, piece);
-        // An immediate win takes priority over the static score. Opponent replies are not scored.
-        if (evaluateGameEnd({ board: next, turn: opponent }).end?.winner === turn) {
-          return { from, to };
-        }
+    for (const candidate of legalMoves(position)) {
+      const next = playMove(position, candidate);
+      // An immediate win takes priority over the static score. Opponent replies are not scored.
+      if (evaluateGameEnd(next).end?.winner === position.turn) return candidate.move;
 
-        const score = evaluatePosition(next, turn);
-        if (score > bestScore) {
-          bestScore = score;
-          bestMove = { from, to };
-        }
+      const score = evaluatePosition(next.board, position.turn);
+      if (score > bestScore) {
+        bestScore = score;
+        bestMove = candidate.move;
       }
     }
 

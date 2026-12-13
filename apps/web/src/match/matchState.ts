@@ -6,6 +6,7 @@ import type {
   GameMode,
   JoinMatchResult,
   LastMove,
+  MatchAi,
   MatchPlayer,
   MatchResult,
   MatchSnapshot,
@@ -35,6 +36,8 @@ export interface MatchState {
   result: MatchResult | null;
   /** Committed moves from ply 1 without gaps; its length is the next JoinMatch afterPly. */
   history: MoveAcceptedPayload[];
+  /** PVE only. */
+  ai: MatchAi | null;
 }
 
 export type MoveUpdate =
@@ -63,6 +66,7 @@ export function stateFromSnapshot(snapshot: MatchSnapshot): MatchState | null {
     clocks: snapshot.clocks,
     result: snapshot.result,
     history: [],
+    ai: snapshot.ai ?? null,
   };
 }
 
@@ -151,6 +155,11 @@ export function applyGameEnded(state: MatchState, end: GameEndedPayload): MatchS
     result: { winner: end.winner, endReason: end.endReason },
     clocks: end.clocks,
   };
+}
+
+/** UC-07: derived from the state, so a reload during the AI turn still shows it. */
+export function isAiTurn(state: MatchState): boolean {
+  return state.status === 'IN_PROGRESS' && state.ai?.side === state.position.turn;
 }
 
 export function sideOf(state: MatchState, guestId: string | undefined): Side | null {

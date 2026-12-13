@@ -47,11 +47,15 @@ describe('router', () => {
     [paths.history, 'Lịch sử ván'],
     [paths.replay('m1'), 'Xem lại ván'],
     [paths.login, 'Đăng nhập'],
+    [paths.register, 'Đăng ký tài khoản'],
     [paths.ranked, 'Đấu xếp hạng'],
     [paths.leaderboard, 'Bảng xếp hạng'],
   ])('renders %s', (path, heading) => {
     renderAt(path);
-    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeTruthy();
+    // Prefix match: a page may extend its title (e.g. "Lịch sử ván đấu").
+    expect(
+      screen.getByRole('heading', { level: 1, name: (name) => name.startsWith(heading) }),
+    ).toBeTruthy();
   });
 
   it('shows a not-found page for unknown paths', () => {

@@ -532,12 +532,18 @@ describe('mock match', () => {
       string,
       StoredMatch
     >;
+    expect(blackSnapshot.ai).toEqual({ side: 'RED', difficulty: 'HARD' });
     expect(stored[blackSnapshot.matchId]).toMatchObject({
       mode: 'PVE',
-      aiSide: 'RED',
-      aiDifficulty: 'HARD',
-      humanGuestId: guestSession.guestId,
+      ai: { side: 'RED', difficulty: 'HARD' },
+      players: {
+        RED: { nickname: 'Máy (Khó)' },
+        BLACK: { guestId: guestSession.guestId },
+      },
     });
+    expect(Object.values(stored[blackSnapshot.matchId]!.moves)).toMatchObject([
+      { ply: 1, actorType: 'AI', side: 'RED' },
+    ]);
 
     world.shared.setItem(MOCK_AI_UNAVAILABLE_KEY, '1');
     expect(
