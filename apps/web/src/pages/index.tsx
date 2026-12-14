@@ -25,13 +25,7 @@ export const RankedPage = () => (
   />
 );
 
-export const LeaderboardPage = () => (
-  <PlaceholderPage
-    title="Bảng xếp hạng"
-    description="Thứ hạng, nickname, Elo và số trận."
-    story="US-44"
-  />
-);
+export { LeaderboardPage } from './leaderboard/LeaderboardPage';
 
 export const NotFoundPage = () => (
   <section className="page">
