@@ -2,6 +2,7 @@ export * from './account';
 export * from './board';
 export * from './constants';
 export * from './domain';
+export * from './elo-history';
 export * from './errors';
 export * from './events';
 export * from './guest-session';

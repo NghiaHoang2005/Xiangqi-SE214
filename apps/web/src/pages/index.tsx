@@ -43,3 +43,4 @@ export const NotFoundPage = () => (
 );
 
 export { RegisterPage } from './auth/RegisterPage';
+export { ProfilePage } from './profile/ProfilePage';

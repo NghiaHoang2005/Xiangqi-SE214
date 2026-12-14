@@ -12,6 +12,7 @@ const NAV = [
   { to: paths.aiSetup, label: 'Chơi với máy' },
   { to: paths.ranked, label: 'Xếp hạng' },
   { to: paths.leaderboard, label: 'Bảng xếp hạng' },
+  { to: paths.profile, label: 'Hồ sơ Elo' },
   { to: paths.history, label: 'Lịch sử' },
   { to: paths.login, label: 'Đăng nhập' },
 ];

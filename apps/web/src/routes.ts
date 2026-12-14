@@ -11,4 +11,5 @@ export const paths = {
   register: '/register',
   ranked: '/ranked',
   leaderboard: '/leaderboard',
+  profile: '/profile',
 } as const;
