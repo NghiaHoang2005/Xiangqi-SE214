@@ -16,6 +16,7 @@ export { HistoryPage } from './history/HistoryPage';
 export { ReplayPage } from './replay/ReplayPage';
 
 export { LoginPage } from './auth/LoginPage';
+export { ResetPasswordPage } from './auth/ResetPasswordPage';
 
 export const RankedPage = () => (
   <PlaceholderPage

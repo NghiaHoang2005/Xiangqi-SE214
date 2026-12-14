@@ -201,6 +201,11 @@ export function LoginPage() {
             Tạo tài khoản thành công với Elo khởi điểm {INITIAL_ELO}. Hãy đăng nhập để bắt đầu.
           </p>
         )}
+        {arrived.passwordReset && !formError && !locked && (
+          <p className="auth-alert is-ok" role="status">
+            Đặt lại mật khẩu thành công. Hãy đăng nhập bằng mật khẩu mới của bạn.
+          </p>
+        )}
         {locked && (
           <p className="auth-alert" role="alert">
             Bạn đã đăng nhập sai quá nhiều lần nên tạm thời bị khóa. Vui lòng thử lại sau{' '}

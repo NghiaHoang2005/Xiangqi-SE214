@@ -15,6 +15,8 @@ export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MINUTES = 15;
 /** Elo of a new account (US-38). */
 export const INITIAL_ELO = 1200;
+/** FR-34 / AC-24: password-reset links expire after 30 minutes. */
+export const PASSWORD_RESET_TOKEN_TTL_MINUTES = 30;
 
 export interface RegisterRequest {
   email: string;
@@ -30,6 +32,11 @@ export interface LoginRequest {
 
 export interface PasswordResetRequest {
   email: string;
+}
+
+export interface PasswordResetConfirmRequest {
+  token: string;
+  newPassword: string;
 }
 
 /** The signed-in account. Tokens travel only in HttpOnly cookies, never in this body. */

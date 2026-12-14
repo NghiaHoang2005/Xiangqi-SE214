@@ -313,6 +313,7 @@
   background: none;
   color: var(--a-red);
   font: 600 13px var(--font-sans);
+  text-align: left;
   cursor: pointer;
 }
 .auth-submit {
@@ -345,6 +346,23 @@
 }
 .auth-rules li.is-ok {
   color: #166534;
+}
+.auth-subhead {
+  margin: 0;
+  font: 700 18px/1.3 var(--font-serif);
+  color: var(--fg);
+}
+.auth-sublead {
+  margin: 0;
+  color: var(--a-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.auth-reset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
 }
 
 /* Guest option */
