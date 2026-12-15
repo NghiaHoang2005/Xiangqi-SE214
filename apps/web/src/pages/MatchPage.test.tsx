@@ -14,6 +14,7 @@ import {
   type MockEvent,
 } from '../services/mock';
 import { resetSessionForTests } from '../session/bootstrap';
+import { useAccountStore } from '../stores/account';
 import { useConnectionStore } from '../stores/connection';
 import { useSessionStore } from '../stores/session';
 import { MatchPage } from './MatchPage';
@@ -108,6 +109,7 @@ afterEach(() => {
   cleanup();
   setServicesForTests(null);
   resetSessionForTests();
+  useAccountStore.getState().setAccount(null);
   useConnectionStore.getState().setStatus('idle');
 });
 
@@ -1202,5 +1204,74 @@ describe('MatchPage against the AI (US-34)', () => {
     expect(screen.queryByText('Máy đang nghĩ…')).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByText('1 nước đi')).toBeTruthy();
+  });
+
+  it('shows new Elo and ±delta on ranked match end and updates account store (US-43, SCRUM-215)', async () => {
+    const { red, matchId } = await startMatch();
+    useAccountStore.getState().setAccount({ accountId: 'acc-1', email: 'a@b.com', elo: 1200 });
+    const base = await red.match.joinMatch(matchId);
+    vi.spyOn(red.match, 'joinMatch').mockResolvedValueOnce({
+      ...base,
+      mode: 'PVP_RANKED',
+    });
+
+    await openAs(red, matchId);
+
+    act(() => {
+      bus.publish({
+        type: 'GameEnded',
+        payload: {
+          matchId,
+          version: 1,
+          winner: 'RED',
+          endReason: 'RESIGN',
+          clocks: { redMs: 600_000, blackMs: 600_000 },
+          endedAt: new Date().toISOString(),
+        },
+      });
+      bus.publish({
+        type: 'RatingUpdated',
+        payload: {
+          matchId,
+          players: {
+            RED: { ratingBefore: 1200, ratingAfter: 1216, delta: 16 },
+            BLACK: { ratingBefore: 1200, ratingAfter: 1184, delta: -16 },
+          },
+          settledAt: new Date().toISOString(),
+        },
+      });
+    });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Bạn đã thắng!' });
+    expect(within(dialog).getByLabelText('Thay đổi Elo')).toBeTruthy();
+    expect(within(dialog).getByText('1216')).toBeTruthy();
+    expect(within(dialog).getByText('+16 Elo')).toBeTruthy();
+    expect(within(dialog).getByText('Từ 1200 → 1216 Elo')).toBeTruthy();
+    expect(useAccountStore.getState().account?.elo).toBe(1216);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xem bàn cờ' }));
+    expect(screen.getByText(/Elo mới:/)).toBeTruthy();
+  });
+
+  it('does not show Elo change on non-ranked PVP match end (FR-40)', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId);
+
+    act(() =>
+      bus.publish({
+        type: 'GameEnded',
+        payload: {
+          matchId,
+          version: 1,
+          winner: 'RED',
+          endReason: 'RESIGN',
+          clocks: { redMs: 600_000, blackMs: 600_000 },
+          endedAt: new Date().toISOString(),
+        },
+      }),
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Bạn đã thắng!' });
+    expect(within(dialog).queryByLabelText('Thay đổi Elo')).toBeNull();
   });
 });

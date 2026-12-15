@@ -14,6 +14,7 @@ import type {
   MoveAcceptedPayload,
   Piece,
   PieceType,
+  PlayerRatingChange,
   Side,
   TimeControl,
 } from '@xiangqi/shared';
@@ -38,6 +39,8 @@ export interface MatchState {
   history: MoveAcceptedPayload[];
   /** PVE only. */
   ai: MatchAi | null;
+  /** Ranked only: settled Elo changes for both sides (UC-19). */
+  ratingChanges: Record<Side, PlayerRatingChange> | null;
 }
 
 export type MoveUpdate =
@@ -67,6 +70,7 @@ export function stateFromSnapshot(snapshot: MatchSnapshot): MatchState | null {
     result: snapshot.result,
     history: [],
     ai: snapshot.ai ?? null,
+    ratingChanges: snapshot.ratingChanges ?? null,
   };
 }
 

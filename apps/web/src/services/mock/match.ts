@@ -11,6 +11,8 @@ import {
 } from '@xiangqi/rules';
 import {
   AI_DIFFICULTIES,
+  calculateEloSettlement,
+  ELO_INITIAL,
   ErrorCode,
   indexToSquare,
   isOnBoard,
@@ -35,6 +37,8 @@ import {
   type MoveAcceptedPayload,
   type MoveRejectionCode,
   type PieceType,
+  type PlayerRatingChange,
+  type RatingUpdatedPayload,
   type Side,
   type Square,
   type TimeControl,
@@ -93,6 +97,8 @@ export interface StoredMatch extends Omit<
   drawOffer?: DrawOfferPayload | null;
   /** PVE only. */
   ai?: MatchAi | null;
+  /** Ranked only: settled Elo changes (UC-19). */
+  ratingChanges?: Record<Side, PlayerRatingChange> | null;
 }
 
 type MatchTable = Record<string, StoredMatch>;
@@ -215,6 +221,9 @@ function finish(match: StoredMatch, result: MatchResult, clocks: ClockState, at:
   match.endedAt = at;
   match.version += 1;
   match.drawOffer = null;
+  if (match.mode === 'PVP_RANKED' && !match.ratingChanges) {
+    match.ratingChanges = calculateEloSettlement(ELO_INITIAL, ELO_INITIAL, result.winner);
+  }
 }
 
 /** BR-14: the side whose clock reached 0 loses. Checked lazily, the mock has no scheduler. */
@@ -245,6 +254,16 @@ function snapshotOf(match: StoredMatch, at: number): MatchSnapshot {
     result: match.result && { ...match.result },
     drawOffer: match.drawOffer ? { ...match.drawOffer } : null,
     ai: match.ai ? { ...match.ai } : null,
+    ratingChanges: match.ratingChanges ? structuredClone(match.ratingChanges) : null,
+  };
+}
+
+function ratingUpdatedOf(match: StoredMatch): RatingUpdatedPayload | null {
+  if (match.mode !== 'PVP_RANKED' || !match.ratingChanges || match.endedAt === null) return null;
+  return {
+    matchId: match.matchId,
+    players: structuredClone(match.ratingChanges),
+    settledAt: new Date(match.endedAt).toISOString(),
   };
 }
 
@@ -451,6 +470,15 @@ export function createMockMatchService(opts: {
     return (AI_FAILURES as readonly string[]).includes(value) ? (value as AiFailure) : null;
   }
 
+  async function publishEnd(ended: GameEndedPayload): Promise<void> {
+    opts.bus.publish({ type: 'GameEnded', payload: ended });
+    const rating = await withMatches(opts.storage, (matches) => {
+      const match = matches[ended.matchId];
+      return match ? ratingUpdatedOf(match) : null;
+    });
+    if (rating) opts.bus.publish({ type: 'RatingUpdated', payload: rating });
+  }
+
   const aiTurnsRunning = new Set<string>();
 
   /** UC-07: AIThinking per attempt, one retry (E2), then MoveAccepted or AIError. */
@@ -485,7 +513,7 @@ export function createMockMatchService(opts: {
           return commitMove(match, start.side, { ...move, moveId: crypto.randomUUID() }, 'AI', at);
         });
         if (outcome?.ack) opts.bus.publish({ type: 'MoveAccepted', payload: outcome.ack });
-        if (outcome?.ended) opts.bus.publish({ type: 'GameEnded', payload: outcome.ended });
+        if (outcome?.ended) await publishEnd(outcome.ended);
         return;
       }
 
@@ -581,7 +609,7 @@ export function createMockMatchService(opts: {
         const result: JoinMatchResult = { ...snapshot, history };
         return { result, ended: flagged ? gameEndedOf(match) : null };
       });
-      if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
+      if (ended) await publishEnd(ended);
       // Also the retry after AIError, and the resume after a restart (contract, AI turn);
       // never once the AI has stopped (AIError not retryable).
       if (
@@ -612,7 +640,7 @@ export function createMockMatchService(opts: {
           opts.bus.publish({ type: 'DrawOffer', payload: decision.expiredOffer });
         }
       }
-      if (decision.ended) opts.bus.publish({ type: 'GameEnded', payload: decision.ended });
+      if (decision.ended) await publishEnd(decision.ended);
       if (decision.kind === 'accepted' && !decision.replayed && !decision.ended) {
         void playAiTurn(input.matchId);
       }
@@ -670,7 +698,7 @@ export function createMockMatchService(opts: {
         };
       });
       opts.bus.publish({ type: 'DrawOffer', payload: offer });
-      if (ended) opts.bus.publish({ type: 'GameEnded', payload: ended });
+      if (ended) await publishEnd(ended);
       return offer;
     },
 
@@ -700,7 +728,7 @@ export function createMockMatchService(opts: {
         finish(match, result, liveClocks(match, at), at);
         return { payload: gameEndedOf(match), fresh: true };
       });
-      if (ended?.fresh) opts.bus.publish({ type: 'GameEnded', payload: ended.payload });
+      if (ended?.fresh) await publishEnd(ended.payload);
       if (!ended || ended.payload.endReason !== 'RESIGN') {
         return fail(ErrorCode.GAME_FINISHED, 'Match already finished');
       }
@@ -734,6 +762,12 @@ export function createMockMatchService(opts: {
     onAIError: (matchId, listener) =>
       opts.bus.subscribe((event) => {
         if (event.type === 'AIError' && event.payload.matchId === matchId) {
+          listener(event.payload);
+        }
+      }),
+    onRatingUpdated: (matchId, listener) =>
+      opts.bus.subscribe((event) => {
+        if (event.type === 'RatingUpdated' && event.payload.matchId === matchId) {
           listener(event.payload);
         }
       }),

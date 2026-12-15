@@ -12,6 +12,7 @@ import type {
   JoinMatchResult,
   MatchStartedPayload,
   MoveAcceptedPayload,
+  RatingUpdatedPayload,
   ResignRequest,
   RoomView,
   SubmitMoveRequest,
@@ -66,6 +67,8 @@ export interface MatchService {
   /** UC-07, PVE only. */
   onAIThinking(matchId: string, listener: (event: AIThinkingPayload) => void): () => void;
   onAIError(matchId: string, listener: (event: AIErrorPayload) => void): () => void;
+  /** UC-19, PVP_RANKED only: emitted once when Elo settlement commits. */
+  onRatingUpdated(matchId: string, listener: (event: RatingUpdatedPayload) => void): () => void;
 }
 
 export interface Services {

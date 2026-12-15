@@ -79,6 +79,7 @@ export interface ServerEventPayloads {
   GameEnded: import('./match').GameEndedPayload;
   DrawOffer: import('./match').DrawOfferPayload;
   ConnectionState: import('./match').ConnectionStatePayload;
+  RatingUpdated: import('./match').RatingUpdatedPayload;
 }
 
 /** Socket.IO acknowledgement returned by every client → server event handler. */

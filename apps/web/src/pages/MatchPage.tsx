@@ -15,6 +15,8 @@ import {
   type JoinMatchResult,
   type MatchSnapshot,
   type MoveAcceptedPayload,
+  type PlayerRatingChange,
+  type RatingUpdatedPayload,
   type Side,
   type Square,
   type TimeControl,
@@ -50,6 +52,7 @@ import { ErrorNotice } from '../components/ui/ErrorNotice';
 import { ERROR_VIEWS, errorCodeOf, errorView, type ErrorView } from '../lib/errorMessages';
 import { getServices } from '../services';
 import { retryConnection, withSession } from '../session/bootstrap';
+import { useAccountStore } from '../stores/account';
 import { useConnectionStore } from '../stores/connection';
 import { useSessionStore } from '../stores/session';
 
@@ -209,6 +212,9 @@ export function MatchPage() {
   const [aiError, setAiError] = useState<AIErrorPayload | null>(null);
   // `${kind}:${version}` of the AI error card the player closed.
   const [dismissedAiError, setDismissedAiError] = useState<string | null>(null);
+  // Ranked only (UC-19, SCRUM-215): settled Elo changes per side.
+  const [ratingChanges, setRatingChanges] = useState<Record<Side, PlayerRatingChange> | null>(null);
+  const eloUpdatedRef = useRef(false);
 
   const commit = useCallback((next: MatchState) => {
     matchRef.current = next;
@@ -333,6 +339,22 @@ export function MatchPage() {
     [commit],
   );
 
+  const acceptRatingUpdated = useCallback(
+    (event: RatingUpdatedPayload) => {
+      if (event.matchId !== matchId) return;
+      setRatingChanges(event.players);
+      if (eloUpdatedRef.current) return;
+      const current = matchRef.current;
+      const seat = current ? sideOf(current, guestId) : null;
+      const account = useAccountStore.getState().account;
+      if (seat && account) {
+        eloUpdatedRef.current = true;
+        useAccountStore.getState().setAccount({ ...account, elo: event.players[seat].ratingAfter });
+      }
+    },
+    [matchId, guestId],
+  );
+
   // ConnectionState events missed while offline are not replayed, so a deadline kept from
   // before could outlive the opponent's return. Cleared on the own loss, not on every
   // JoinMatch: a resync while still connected (NFR-06) misses no event.
@@ -350,6 +372,7 @@ export function MatchPage() {
     const offDraw = service.onDrawOffer(matchId, acceptDrawOffer);
     const offAiThinking = service.onAIThinking(matchId, acceptAiThinking);
     const offAiError = service.onAIError(matchId, acceptAiError);
+    const offRating = service.onRatingUpdated(matchId, acceptRatingUpdated);
     return () => {
       offMove();
       offEnd();
@@ -357,6 +380,7 @@ export function MatchPage() {
       offDraw();
       offAiThinking();
       offAiError();
+      offRating();
     };
   }, [
     matchId,
@@ -368,6 +392,7 @@ export function MatchPage() {
     acceptDrawOffer,
     acceptAiThinking,
     acceptAiError,
+    acceptRatingUpdated,
   ]);
 
   // Socket.IO forgets room membership on reconnect, so JoinMatch is re-sent each time
@@ -622,6 +647,10 @@ export function MatchPage() {
 
   const finished = match.status === 'FINISHED';
   const resultView = finished && match.result ? describeResult(match.result, mySide) : null;
+  const myRatingChange =
+    match.mode === 'PVP_RANKED' && mySide
+      ? (ratingChanges?.[mySide] ?? match.ratingChanges?.[mySide] ?? null)
+      : null;
 
   const opponentDeadline =
     isLive && mySide ? (reconnectDeadlines[otherSide(mySide)] ?? null) : null;
@@ -726,6 +755,13 @@ export function MatchPage() {
             <section className="match-side-card match-result-card" aria-label="Kết quả ván đấu">
               <h2 className="match-side-title">{resultView.title}</h2>
               <p className="match-side-desc">{resultView.reason}</p>
+              {myRatingChange && (
+                <p className="result-side-elo">
+                  Elo mới: <strong>{myRatingChange.ratingAfter}</strong> (
+                  {myRatingChange.delta > 0 ? `+${myRatingChange.delta}` : myRatingChange.delta}{' '}
+                  Elo)
+                </p>
+              )}
               <p className="muted match-side-empty">Bàn cờ đã khóa.</p>
               <Button
                 variant="secondary"
@@ -805,6 +841,7 @@ export function MatchPage() {
           open={resultOpen}
           result={match.result}
           mySide={mySide}
+          ratingChange={myRatingChange}
           onClose={() => setResultOpen(false)}
           onHome={() => navigate(paths.home)}
         />

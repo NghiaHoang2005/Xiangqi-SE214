@@ -100,6 +100,8 @@ const match: MatchService = {
     onScopedEvent('matchId', ServerEvent.AIThinking, matchId, listener),
   onAIError: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.AIError, matchId, listener),
+  onRatingUpdated: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.RatingUpdated, matchId, listener),
 };
 
 export function createRealServices(): Services {
