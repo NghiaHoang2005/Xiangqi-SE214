@@ -72,45 +72,91 @@ function pageButtons(current: number, totalPages: number): (number | '...')[] {
 }
 
 function EloSparkline({ items, page }: { items: EloHistoryItem[]; page: number }) {
-  const points = useMemo(() => {
-    if (items.length === 0) return '';
+  const chart = useMemo(() => {
+    if (items.length === 0) return null;
     const chrono = [...items].reverse();
     const values = [chrono[0]!.eloBefore, ...chrono.map((m) => m.eloAfter)];
     const min = Math.min(...values);
     const max = Math.max(...values);
     const flat = max === min;
     const span = max - min;
-    return values
-      .map((val, idx) => {
-        const x = (idx / (values.length - 1)) * 580 + 10;
-        const y = flat ? 46 : 78 - ((val - min) / span) * 64;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
+    const coords = values.map((val, idx) => {
+      const x = (idx / (values.length - 1)) * 984 + 8;
+      const y = flat ? 48 : 82 - ((val - min) / span) * 68;
+      return { x, y };
+    });
+    const points = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const area = `8,92 ${points} 992,92`;
+    return { points, area, min, max };
   }, [items]);
 
-  if (!points) return null;
+  if (!chart) return null;
 
   return (
-    <svg
-      className="profile-sparkline"
-      viewBox="0 0 600 92"
-      role="img"
-      aria-label={
-        page > 1
-          ? `Biểu đồ biến động Elo qua ${items.length} trận ở trang ${page}`
-          : `Biểu đồ biến động Elo qua ${items.length} trận gần đây`
-      }
-    >
-      <polyline
-        fill="none"
-        stroke="#760009"
-        strokeWidth="3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={points}
-      />
-    </svg>
+    <div className="profile-sparkline-box">
+      <svg
+        className="profile-sparkline"
+        viewBox="0 0 1000 96"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label={
+          page > 1
+            ? `Biểu đồ biến động Elo qua ${items.length} trận ở trang ${page}`
+            : `Biểu đồ biến động Elo qua ${items.length} trận gần đây`
+        }
+      >
+        <defs>
+          <linearGradient id="eloAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#760009" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="#760009" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <line
+          x1="8"
+          y1="14"
+          x2="992"
+          y2="14"
+          stroke="#e5ddd0"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="8"
+          y1="48"
+          x2="992"
+          y2="48"
+          stroke="#efe8dc"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+          vectorEffect="non-scaling-stroke"
+        />
+        <line
+          x1="8"
+          y1="82"
+          x2="992"
+          y2="82"
+          stroke="#e5ddd0"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+          vectorEffect="non-scaling-stroke"
+        />
+        <polygon fill="url(#eloAreaGrad)" points={chart.area} />
+        <polyline
+          fill="none"
+          stroke="#760009"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+          points={chart.points}
+        />
+      </svg>
+      <div className="profile-chart-axis">
+        <span>Thấp nhất đoạn: {nf.format(chart.min)} Elo</span>
+        <span>Đỉnh đoạn: {nf.format(chart.max)} Elo</span>
+      </div>
+    </div>
   );
 }
 
@@ -251,7 +297,7 @@ export function ProfilePage() {
       <header className="profile-head">
         <div className="profile-head-copy">
           <span className="profile-eyebrow">
-            <IconTrend size={14} /> Theo dõi biến động Elo ranked (FR-39)
+            <IconTrend size={14} /> Theo dõi biến động Elo xếp hạng
           </span>
           <h1 className="profile-title">Hồ sơ kỳ thủ &amp; Lịch sử Elo</h1>
           <p className="profile-lead">
