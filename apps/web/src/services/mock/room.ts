@@ -12,6 +12,7 @@ import {
   type ConnectionStatePayload,
   type DrawOfferPayload,
   type GameEndedPayload,
+  type MatchFoundPayload,
   type MatchStartedPayload,
   type MoveAcceptedPayload,
   type RatingUpdatedPayload,
@@ -55,6 +56,7 @@ export type MockEvent =
   | { type: 'AIThinking'; payload: AIThinkingPayload }
   | { type: 'AIError'; payload: AIErrorPayload }
   | { type: 'RatingUpdated'; payload: RatingUpdatedPayload };
+  | { type: 'MatchFound'; accountId: string; payload: MatchFoundPayload };
 
 type RoomTable = Record<string, StoredRoom>;
 

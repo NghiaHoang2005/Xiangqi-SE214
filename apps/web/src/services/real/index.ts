@@ -11,7 +11,14 @@ import {
 import { apiRequest } from '../../lib/api';
 import { ApiRequestError } from '../../lib/errors';
 import { connectSocket, emitWithAck, getSocket } from '../../lib/socket';
-import type { GuestSession, MatchService, RoomService, Services, SessionService } from '../types';
+import type {
+  GuestSession,
+  MatchService,
+  RankedService,
+  RoomService,
+  Services,
+  SessionService,
+} from '../types';
 
 type ContractEvent = keyof ClientEventContracts;
 
@@ -104,6 +111,18 @@ const match: MatchService = {
     onScopedEvent('matchId', ServerEvent.RatingUpdated, matchId, listener),
 };
 
+const ranked: RankedService = {
+  joinQueue: () => request(ClientEvent.JoinRankedQueue, {}),
+  cancelQueue: (ticketId) => request(ClientEvent.CancelRankedQueue, ticketId ? { ticketId } : {}),
+  onMatchFound: (listener) => {
+    const socket = getSocket();
+    socket.on(ServerEvent.MatchFound, listener);
+    return () => {
+      socket.off(ServerEvent.MatchFound, listener);
+    };
+  },
+};
+
 export function createRealServices(): Services {
-  return { kind: 'real', session, room, match, connect: connectSocket };
+  return { kind: 'real', session, room, match, ranked, connect: connectSocket };
 }

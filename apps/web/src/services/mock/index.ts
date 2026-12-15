@@ -2,6 +2,7 @@ import { useConnectionStore } from '../../stores/connection';
 import type { Services } from '../types';
 import { createBroadcastBus, type MockBus } from './bus';
 import { createMockMatchService } from './match';
+import { createMockRankedService } from './ranked';
 import { createMockRoomService, type MockEvent } from './room';
 import { createMockSessionService } from './session';
 import { createMemoryStorage, type KeyValueStorage } from './util';
@@ -24,6 +25,8 @@ export interface MockOptions {
   bus?: MockBus<MockEvent>;
   /** Mock AI thinking time per attempt; 800 ms by default. */
   aiThinkMs?: number;
+  /** Override signed-in account lookup (used by multi-tab tests). */
+  currentAccount?: () => import('@xiangqi/shared').AccountView | null;
   now?: () => number;
 }
 
@@ -54,6 +57,7 @@ export function createMockServices(opts: MockOptions = {}): Services {
     session,
     room: createMockRoomService(shared),
     match: createMockMatchService({ ...shared, aiThinkMs: opts.aiThinkMs ?? 800 }),
+    ranked: createMockRankedService({ ...shared, currentAccount: opts.currentAccount }),
     connect: () => {
       useConnectionStore.getState().setStatus('connected');
       return Promise.resolve(true);

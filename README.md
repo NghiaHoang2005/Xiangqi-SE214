@@ -51,6 +51,27 @@ docker compose up --build
 
 Web: http://localhost:8080 · API: http://localhost:3000/api/health
 
+### Operational probes
+
+Both probes are public `GET` endpoints under the global `/api` prefix:
+
+| URL           | HTTP status | Response                                                                                                    |
+| ------------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `/api/health` | 200         | `{ "status": "ok", "uptimeSeconds": 123 }` (process uptime; no DB query)                                    |
+| `/api/ready`  | 200         | `{ "status": "ready" }` after PostgreSQL answers `SELECT 1`                                                 |
+| `/api/ready`  | 503         | `{ "code": "INTERNAL_ERROR", "message": "Service not ready", "requestId": "..." }` on DB failure or timeout |
+
+Readiness uses the shared `PrismaService` and a 2-second response deadline. Concurrent
+probes share one query. The deadline does not cancel Prisma's underlying query:
+until it settles, later probes return 503 without starting more DB work. A later
+probe retries after the query settles. Existing Prisma connection/pool/socket
+timeouts from `DATABASE_URL` remain unchanged; no per-probe client is created.
+The Docker liveness healthcheck continues to use `/api/health`.
+
+These probes are available once the HTTP server is listening. The existing startup
+still connects Prisma before listening (and Docker runs migrations before startup);
+a DB outage during startup can therefore prevent the server from listening.
+
 ## Common commands
 
 | Command                                      | What it does                                |

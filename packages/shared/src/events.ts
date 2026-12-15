@@ -43,6 +43,14 @@ export interface ClientEventContracts {
   CreateRoom: { request: import('./room').CreateRoomRequest; ack: import('./room').RoomView };
   JoinRoom: { request: import('./room').JoinRoomRequest; ack: import('./room').RoomView };
   CloseRoom: { request: import('./room').CloseRoomRequest; ack: import('./room').RoomView };
+  JoinRankedQueue: {
+    request: import('./ranked').JoinRankedQueueRequest;
+    ack: import('./ranked').RankedTicketView;
+  };
+  CancelRankedQueue: {
+    request: import('./ranked').CancelRankedQueueRequest;
+    ack: import('./ranked').CancelRankedQueueResult;
+  };
   CreateAIMatch: {
     request: import('./match').CreateAIMatchRequest;
     ack: import('./match').CreateAIMatchResult;
@@ -80,6 +88,7 @@ export interface ServerEventPayloads {
   DrawOffer: import('./match').DrawOfferPayload;
   ConnectionState: import('./match').ConnectionStatePayload;
   RatingUpdated: import('./match').RatingUpdatedPayload;
+  MatchFound: import('./ranked').MatchFoundPayload;
 }
 
 /** Socket.IO acknowledgement returned by every client → server event handler. */

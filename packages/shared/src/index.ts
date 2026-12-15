@@ -8,5 +8,6 @@ export * from './guest-session';
 export * from './history';
 export * from './match';
 export * from './pgn';
+export * from './ranked';
 export * from './room';
 export * from './replay';
