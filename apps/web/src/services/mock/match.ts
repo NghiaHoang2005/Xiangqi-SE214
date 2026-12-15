@@ -102,7 +102,7 @@ const withMatches = <T>(storage: KeyValueStorage, fn: (matches: MatchTable) => T
 
 export function storeStartedMatch(
   storage: KeyValueStorage,
-  started: MatchStartedPayload,
+  started: Omit<MatchStartedPayload, 'roomId' | 'mode'> & { roomId?: string; mode: GameMode },
 ): Promise<void> {
   const { matchId, mode, version, timeControl, turn, fen, players } = structuredClone(started);
   return withMatches(storage, (matches) => {

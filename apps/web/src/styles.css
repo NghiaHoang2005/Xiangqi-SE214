@@ -2708,3 +2708,100 @@ a:focus-visible {
     max-width: none;
   }
 }
+
+/* ─── Ranked Lobby (US-41, SCRUM-210) ──────────────────── */
+.ranked-card-heading {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 700;
+}
+
+.ranked-card-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.ranked-gate-actions,
+.ranked-idle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.ranked-specs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.ranked-spec-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.ranked-spec-row:last-child {
+  border-bottom: none;
+}
+
+.ranked-spec-row dt {
+  color: var(--muted);
+}
+
+.ranked-spec-row dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  word-break: break-word;
+}
+
+.ranked-elo-value {
+  color: var(--accent);
+}
+
+.ranked-searching,
+.ranked-idle {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.ranked-searching-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.ranked-timer {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+
+.ranked-window-text {
+  margin: 0;
+  font-size: 15px;
+}
+
+.ranked-feedback p {
+  margin: 0;
+}
+
+@media (max-width: 480px) {
+  .ranked-gate-actions .btn,
+  .ranked-idle-actions .btn,
+  .ranked-searching .btn {
+    width: 100%;
+  }
+}
