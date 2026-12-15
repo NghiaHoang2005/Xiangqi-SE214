@@ -1554,6 +1554,41 @@ a:focus-visible {
   font-size: 13px;
 }
 
+.result-elo-box {
+  width: 100%;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.result-elo-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.result-elo-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.result-elo-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.result-elo-note,
+.result-side-elo {
+  margin: 0;
+  font-size: 13px;
+}
+
 /* Desktop sidebar */
 .match-sidebar {
   display: flex;

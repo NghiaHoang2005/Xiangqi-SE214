@@ -87,6 +87,7 @@ export interface ServerEventPayloads {
   GameEnded: import('./match').GameEndedPayload;
   DrawOffer: import('./match').DrawOfferPayload;
   ConnectionState: import('./match').ConnectionStatePayload;
+  RatingUpdated: import('./match').RatingUpdatedPayload;
   MatchFound: import('./ranked').MatchFoundPayload;
 }
 
