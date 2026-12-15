@@ -55,7 +55,7 @@ export type MockEvent =
   | { type: 'DrawOffer'; payload: DrawOfferPayload }
   | { type: 'AIThinking'; payload: AIThinkingPayload }
   | { type: 'AIError'; payload: AIErrorPayload }
-  | { type: 'RatingUpdated'; payload: RatingUpdatedPayload };
+  | { type: 'RatingUpdated'; payload: RatingUpdatedPayload }
   | { type: 'MatchFound'; accountId: string; payload: MatchFoundPayload };
 
 type RoomTable = Record<string, StoredRoom>;
