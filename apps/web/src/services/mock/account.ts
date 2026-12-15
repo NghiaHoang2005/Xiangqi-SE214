@@ -6,6 +6,7 @@ import {
   LOGIN_LOCK_MINUTES,
   LOGIN_MAX_FAILURES,
   normalizeEmail,
+  PASSWORD_RESET_TOKEN_TTL_MINUTES,
   type AccountView,
 } from '@xiangqi/shared';
 import type { AccountService } from '../account';
@@ -17,9 +18,12 @@ export const MOCK_ACCOUNTS_KEY = 'xq.mock.accounts';
 export const MOCK_AUTH_KEY = 'xq.mock.auth';
 /** Wrong-login counters per account; failures are not aggregated by IP. */
 export const MOCK_LOGIN_GUARD_KEY = 'xq.mock.loginGuard';
+/** One-time password-reset tokens (stored as SHA-256 hashes, 30-minute TTL). */
+export const MOCK_RESET_TOKENS_KEY = 'xq.mock.resetTokens';
 
 const LOCK_MS = LOGIN_LOCK_MINUTES * 60_000;
 const REMEMBER_MS = 30 * 24 * 60 * 60_000;
+const RESET_TTL_MS = PASSWORD_RESET_TOKEN_TTL_MINUTES * 60_000;
 
 interface StoredAccount {
   accountId: string;
@@ -28,11 +32,20 @@ interface StoredAccount {
   salt: string;
   /** SHA-256 of salt + password: the mock never keeps a password (the server uses Argon2id). */
   hash: string;
+  /** Incremented on password reset so existing refresh cookies become invalid (AC-24). */
+  sessionVersion?: number;
 }
 
 interface AuthCookie {
   email: string;
   expiresAt: number | null;
+  sessionVersion?: number;
+}
+
+interface ResetTokenRecord {
+  email: string;
+  expiresAt: number;
+  usedAt: number | null;
 }
 
 interface Guard {
@@ -41,9 +54,13 @@ interface Guard {
   lockedUntil: number;
 }
 
-async function hashPassword(salt: string, password: string): Promise<string> {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + password));
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hashPassword(salt: string, password: string): Promise<string> {
+  return sha256Hex(salt + password);
 }
 
 const view = ({ accountId, email, elo }: StoredAccount): AccountView => ({ accountId, email, elo });
@@ -54,6 +71,7 @@ export function createMockAccountService(
     sessionStorage?: KeyValueStorage;
     latencyMs?: number;
     now?: () => number;
+    onResetToken?: (email: string, token: string) => void;
   } = {},
 ): AccountService {
   const storage = opts.storage ?? window.localStorage;
@@ -63,6 +81,8 @@ export function createMockAccountService(
 
   const accounts = () => readJson<Record<string, StoredAccount>>(storage, MOCK_ACCOUNTS_KEY) ?? {};
   const guards = () => readJson<Record<string, Guard>>(storage, MOCK_LOGIN_GUARD_KEY) ?? {};
+  const resetTokens = () =>
+    readJson<Record<string, ResetTokenRecord>>(storage, MOCK_RESET_TOKENS_KEY) ?? {};
 
   function checkEmail(raw: unknown): string {
     const email = typeof raw === 'string' ? normalizeEmail(raw) : '';
@@ -144,14 +164,82 @@ export function createMockAccountService(
       writeJson(body.remember ? storage : session, MOCK_AUTH_KEY, {
         email,
         expiresAt: body.remember ? now() + REMEMBER_MS : null,
+        sessionVersion: account.sessionVersion ?? 0,
       } satisfies AuthCookie);
       return view(account);
     },
 
     async requestPasswordReset(body) {
       await delay(latencyMs);
-      checkEmail(body.email);
-      // Nothing to send in the mock; the answer never says whether the email exists.
+      const email = checkEmail(body.email);
+      const account = accounts()[email];
+      if (!account) return;
+      const rawToken = randomBase64Url(24);
+      const tokenHash = await sha256Hex(rawToken);
+      const tokens = resetTokens();
+      tokens[tokenHash] = {
+        email,
+        expiresAt: now() + RESET_TTL_MS,
+        usedAt: null,
+      };
+      writeJson(storage, MOCK_RESET_TOKENS_KEY, tokens);
+      opts.onResetToken?.(email, rawToken);
+    },
+
+    async confirmPasswordReset(body) {
+      await delay(latencyMs);
+      const token = typeof body.token === 'string' ? body.token.trim() : '';
+      if (!token) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid reset token', {
+          field: 'token',
+          reason: 'TOKEN_INVALID',
+        });
+      }
+      if (typeof body.newPassword !== 'string' || !isValidPassword(body.newPassword)) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid password', { field: 'newPassword' });
+      }
+      const tokenHash = await sha256Hex(token);
+      const tokens = resetTokens();
+      const record = tokens[tokenHash];
+      if (!record) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid reset token', {
+          field: 'token',
+          reason: 'TOKEN_INVALID',
+        });
+      }
+      if (record.usedAt !== null) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Reset token already used', {
+          field: 'token',
+          reason: 'TOKEN_USED',
+        });
+      }
+      const t = now();
+      if (record.expiresAt <= t) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Reset token expired', {
+          field: 'token',
+          reason: 'TOKEN_EXPIRED',
+        });
+      }
+      const allAccounts = accounts();
+      const account = allAccounts[record.email];
+      if (!account) {
+        fail(ErrorCode.VALIDATION_FAILED, 'Invalid reset token', {
+          field: 'token',
+          reason: 'TOKEN_INVALID',
+        });
+      }
+      const newSalt = randomBase64Url(16);
+      allAccounts[record.email] = {
+        ...account,
+        salt: newSalt,
+        hash: await hashPassword(newSalt, body.newPassword),
+        sessionVersion: (account.sessionVersion ?? 0) + 1,
+      };
+      writeJson(storage, MOCK_ACCOUNTS_KEY, allAccounts);
+      tokens[tokenHash] = { ...record, usedAt: t };
+      writeJson(storage, MOCK_RESET_TOKENS_KEY, tokens);
+      session.removeItem(MOCK_AUTH_KEY);
+      storage.removeItem(MOCK_AUTH_KEY);
     },
 
     async me() {
@@ -161,7 +249,9 @@ export function createMockAccountService(
         readJson<AuthCookie>(storage, MOCK_AUTH_KEY);
       if (!cookie || (cookie.expiresAt !== null && cookie.expiresAt <= now())) return null;
       const account = accounts()[cookie.email];
-      return account ? view(account) : null;
+      if (!account) return null;
+      if ((cookie.sessionVersion ?? 0) !== (account.sessionVersion ?? 0)) return null;
+      return view(account);
     },
 
     async logout() {

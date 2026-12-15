@@ -1,4 +1,9 @@
-import { INITIAL_ELO, LOGIN_LOCK_MINUTES, LOGIN_MAX_FAILURES } from '@xiangqi/shared';
+import {
+  INITIAL_ELO,
+  LOGIN_LOCK_MINUTES,
+  LOGIN_MAX_FAILURES,
+  PASSWORD_RESET_TOKEN_TTL_MINUTES,
+} from '@xiangqi/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMockAccountService, MOCK_ACCOUNTS_KEY } from './account';
 import { createMemoryStorage } from './util';
@@ -151,5 +156,72 @@ describe('mock accounts (US-38, US-39)', () => {
     await s.login({ email: 'a@b.vn', password: PASSWORD, remember: true });
     await s.logout();
     expect(await s.me()).toBeNull();
+  });
+
+  it('resets password with a single-use 30-minute token and revokes active sessions (AC-24)', async () => {
+    let issued = '';
+    const s = createMockAccountService({
+      storage,
+      sessionStorage: session,
+      latencyMs: 0,
+      now: () => t,
+      onResetToken: (_email, token) => {
+        issued = token;
+      },
+    });
+    await s.register({ email: 'a@b.vn', password: PASSWORD });
+    await s.login({ email: 'a@b.vn', password: PASSWORD, remember: true });
+    expect((await s.me())?.email).toBe('a@b.vn');
+
+    await s.requestPasswordReset({ email: 'a@b.vn' });
+    expect(issued.length).toBeGreaterThan(10);
+
+    const newPassword = 'b'.repeat(15);
+    await s.confirmPasswordReset!({ token: issued, newPassword });
+
+    // Existing session is revoked after password reset (AC-24).
+    expect(await s.me()).toBeNull();
+    // Old password no longer works; new password does.
+    await expect(
+      s.login({ email: 'a@b.vn', password: PASSWORD, remember: false }),
+    ).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    expect((await s.login({ email: 'a@b.vn', password: newPassword, remember: false })).email).toBe(
+      'a@b.vn',
+    );
+
+    // Reusing the same token is rejected (single-use).
+    await expect(
+      s.confirmPasswordReset!({ token: issued, newPassword: 'c'.repeat(15) }),
+    ).rejects.toMatchObject({
+      error: { code: 'VALIDATION_FAILED', details: { field: 'token', reason: 'TOKEN_USED' } },
+    });
+  });
+
+  it('rejects expired and invalid reset tokens (UC-17 A2, E1)', async () => {
+    let issued = '';
+    const s = createMockAccountService({
+      storage,
+      sessionStorage: session,
+      latencyMs: 0,
+      now: () => t,
+      onResetToken: (_email, token) => {
+        issued = token;
+      },
+    });
+    await s.register({ email: 'a@b.vn', password: PASSWORD });
+    await s.requestPasswordReset({ email: 'a@b.vn' });
+
+    t += PASSWORD_RESET_TOKEN_TTL_MINUTES * 60_000 + 1;
+    await expect(
+      s.confirmPasswordReset!({ token: issued, newPassword: 'b'.repeat(15) }),
+    ).rejects.toMatchObject({
+      error: { code: 'VALIDATION_FAILED', details: { field: 'token', reason: 'TOKEN_EXPIRED' } },
+    });
+
+    await expect(
+      s.confirmPasswordReset!({ token: 'bogus-token', newPassword: 'b'.repeat(15) }),
+    ).rejects.toMatchObject({
+      error: { code: 'VALIDATION_FAILED', details: { field: 'token', reason: 'TOKEN_INVALID' } },
+    });
   });
 });

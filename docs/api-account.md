@@ -63,3 +63,18 @@ Revokes the refresh token and clears both cookies; `204`. Calling it signed out 
 Body `PasswordResetRequest { email }`. Answers `202` (no body) whether or not the email has an
 account, so it cannot be used to find accounts; `400 VALIDATION_FAILED` only for a malformed
 email. Sending the email itself is the server's job (out of scope for these stories).
+
+## `POST /api/auth/password-reset/confirm`
+
+Covers US-40 (SCRUM-101, FE SCRUM-207, BE SCRUM-205): completes password reset from the one-time
+email link.
+
+Body `PasswordResetConfirmRequest { token, newPassword }`.
+
+| Status | Body / code                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------- |
+| 204    | Password updated (Argon2id), token marked used, and all existing refresh tokens revoked (AC-24)               |
+| 400    | `VALIDATION_FAILED`, `details { field: 'newPassword' }` (violates 12–128 char policy)                         |
+| 400    | `VALIDATION_FAILED`, `details { field: 'token', reason: 'TOKEN_INVALID' \| 'TOKEN_EXPIRED' \| 'TOKEN_USED' }` |
+
+Reset tokens are single-use and expire after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (30 minutes, FR-34).
