@@ -17,6 +17,8 @@ import {
   type CloseRoomRequest,
   type ConnectionStatePayload,
   type CreateRoomRequest,
+  type CreateAIMatchRequest,
+  type CreateAIMatchResult,
   type GuestSessionView,
   type JoinRoomRequest,
   type JoinMatchRequest,
@@ -283,6 +285,17 @@ export class GameGateway
           return snapshot;
         });
       });
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.CreateAIMatch)
+  createAIMatch(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CreateAIMatchRequest | undefined,
+  ): Promise<Ack<CreateAIMatchResult>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.matches.createAIMatch(guest.guestId, payload);
     });
   }
 

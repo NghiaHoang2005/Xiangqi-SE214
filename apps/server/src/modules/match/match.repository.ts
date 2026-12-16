@@ -118,6 +118,16 @@ export class MatchRepository {
     private readonly clock: ClockService,
   ) {}
 
+  createAIMatch<T>(
+    data: Prisma.MatchUncheckedCreateInput,
+    buildResult: (tx: Prisma.TransactionClient, match: Match) => Promise<T>,
+  ): Promise<T> {
+    return this.db.$transaction(async (tx) => {
+      const match = await tx.match.create({ data });
+      return buildResult(tx, match);
+    });
+  }
+
   runningMatches(): Promise<RunningMatch[]> {
     return this.db.match.findMany({
       where: { status: 'IN_PROGRESS' },
