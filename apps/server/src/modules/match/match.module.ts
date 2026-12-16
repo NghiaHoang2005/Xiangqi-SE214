@@ -2,10 +2,12 @@ import { Module } from '@nestjs/common';
 import { MatchRepository } from './match.repository';
 import { MatchService } from './match.service';
 import { ClockModule } from '../clock/clock.module';
+import { LeaderboardController } from './leaderboard.controller';
 
 /** Match lifecycle: SubmitMove validation and commit, sync, result (US-20..US-22, US-25). */
 @Module({
   imports: [ClockModule],
+  controllers: [LeaderboardController],
   providers: [MatchRepository, MatchService],
   exports: [MatchRepository, MatchService],
 })

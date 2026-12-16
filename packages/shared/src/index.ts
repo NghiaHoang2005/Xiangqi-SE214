@@ -7,6 +7,7 @@ export * from './errors';
 export * from './events';
 export * from './guest-session';
 export * from './history';
+export * from './leaderboard';
 export * from './match';
 export * from './pgn';
 export * from './ranked';
