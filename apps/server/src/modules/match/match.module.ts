@@ -5,10 +5,11 @@ import { ClockModule } from '../clock/clock.module';
 import { AuthModule } from '../auth/auth.module';
 import { HistoryController } from './history.controller';
 import { ReplayController } from './replay.controller';
+import { AiModule } from '../ai/ai.module';
 
 /** Match lifecycle: SubmitMove validation and commit, sync, result (US-20..US-22, US-25). */
 @Module({
-  imports: [ClockModule, AuthModule],
+  imports: [ClockModule, AuthModule, AiModule],
   controllers: [HistoryController, ReplayController],
   providers: [MatchRepository, MatchService],
   exports: [MatchRepository, MatchService],
