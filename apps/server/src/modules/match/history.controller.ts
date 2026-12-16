@@ -68,20 +68,15 @@ function historyFilter(guestId: string, query: Record<string, unknown>): Prisma.
       const participant = side === 'RED' ? { redGuestId: guestId } : { blackGuestId: guestId };
       const namedOpponent =
         side === 'RED' ? { blackGuest: opponentName } : { redGuest: opponentName };
+      const searchFilters: Prisma.MatchWhereInput[] = [namedOpponent];
+      if ('ai master'.includes(search.toLowerCase())) searchFilters.push({ aiSide: opponent });
+      if (code) searchFilters.push(code);
       return {
         ...participant,
         ...(outcome === 'ALL'
           ? {}
           : { winner: outcome === 'DRAW' ? null : outcome === 'WIN' ? side : opponent }),
-        ...(search
-          ? {
-              OR: [
-                namedOpponent,
-                ...('ai master'.includes(search.toLowerCase()) ? [{ aiSide: opponent }] : []),
-                ...(code ? [code] : []),
-              ],
-            }
-          : {}),
+        ...(search ? { OR: searchFilters } : {}),
       };
     }),
   };
