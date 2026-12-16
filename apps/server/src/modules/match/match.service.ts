@@ -20,6 +20,7 @@ import {
   isOnBoard,
   type ClockState,
   type GameEndedPayload,
+  type RatingUpdatedPayload,
   type MoveAcceptedPayload,
   type MatchSnapshot,
   type TimeControl,
@@ -38,12 +39,16 @@ import {
   type MoveDecision,
   type RunningMatch,
   type MatchEnd,
+  type SettledMatch,
   clearDrawOffer,
   openDrawOffer,
 } from './match.repository';
 import { ClockService } from '../clock/clock.service';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { ratingPayload } from './rating-settlement';
+
+export type MatchEndPublication = GameEndedPayload & { ratingUpdate?: RatingUpdatedPayload };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -92,8 +97,8 @@ export class MatchService {
     return result;
   }
 
-  private publishEnded(match: Match): void {
-    const payload = this.gameEnded(match);
+  private publishEnded(match: SettledMatch): void {
+    const payload = this.endPublication(match);
     if (payload) this.endEvents.emit('ended', payload);
   }
 
@@ -147,8 +152,8 @@ export class MatchService {
   answerDraw(
     guestId: string,
     request: DrawResponseRequest | undefined,
-  ): Promise<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }> {
-    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }>(
+  ): Promise<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }> {
+    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }>(
       guestId,
       request?.matchId,
       async (tx, match, side, now) => {
@@ -170,7 +175,7 @@ export class MatchService {
         ))!;
         return {
           offer: { ...offer, status: 'ACCEPTED', version: ended.version },
-          ended: this.gameEnded(ended),
+          ended: this.endPublication(ended),
         };
       },
     );
@@ -422,6 +427,10 @@ export class MatchService {
     const position = match.snapshot as unknown as Position;
     const clocks = this.clock.remaining(match, now);
     const drawOffer = openDrawOffer(match);
+    const settlement =
+      match.mode === 'PVP_RANKED' && match.status === 'FINISHED'
+        ? await tx.ratingSettlement.findUnique({ where: { matchId: match.matchId } })
+        : null;
     return {
       matchId: match.matchId,
       mode: match.mode,
@@ -440,6 +449,7 @@ export class MatchService {
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       serverTime: now.toISOString(),
       ...(drawOffer ? { drawOffer } : {}),
+      ...(settlement ? { ratingChanges: ratingPayload(settlement).players } : {}),
       result:
         match.status === 'FINISHED' && match.endReason
           ? { winner: match.winner, endReason: match.endReason }
@@ -484,7 +494,7 @@ export class MatchService {
     // Rebuild retries entirely from the persisted move, even if the match has advanced.
     const payload = this.movePayload(result.move);
     // A retry never ends the match again: GameEnded is sent once, with the first commit.
-    const ended = result.replayed ? null : this.gameEnded(result.match);
+    const ended = result.replayed ? null : this.endPublication(result.match);
     return {
       payload,
       replayed: result.replayed,
@@ -516,6 +526,11 @@ export class MatchService {
   }
 
   /** The GameEnded payload when `match` is finished, built from the committed row. */
+  private endPublication(match: SettledMatch): MatchEndPublication | null {
+    const ended = this.gameEnded(match);
+    return ended && match.ratingUpdate ? { ...ended, ratingUpdate: match.ratingUpdate } : ended;
+  }
+
   private gameEnded(match: Match): GameEndedPayload | null {
     if (match.status !== 'FINISHED' || !match.endReason || !match.endedAt) return null;
     const clocks = match.clocks as unknown as ClockState;
