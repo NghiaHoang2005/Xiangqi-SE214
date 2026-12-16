@@ -7,9 +7,15 @@ import {
   SIDE_PREFERENCES,
   SIDES,
   TIME_CONTROL_PRESETS,
+  type AIErrorPayload,
+  type AIThinkingPayload,
+  type ConnectionStatePayload,
+  type DrawOfferPayload,
   type GameEndedPayload,
+  type MatchFoundPayload,
   type MatchStartedPayload,
   type MoveAcceptedPayload,
+  type RatingUpdatedPayload,
   type RoomView,
   type SeatView,
   type Side,
@@ -44,7 +50,13 @@ export type MockEvent =
   | { type: 'RoomUpdated'; room: StoredRoom }
   | { type: 'MatchStarted'; payload: MatchStartedPayload }
   | { type: 'MoveAccepted'; payload: MoveAcceptedPayload }
-  | { type: 'GameEnded'; payload: GameEndedPayload };
+  | { type: 'GameEnded'; payload: GameEndedPayload }
+  | { type: 'ConnectionState'; payload: ConnectionStatePayload }
+  | { type: 'DrawOffer'; payload: DrawOfferPayload }
+  | { type: 'AIThinking'; payload: AIThinkingPayload }
+  | { type: 'AIError'; payload: AIErrorPayload }
+  | { type: 'RatingUpdated'; payload: RatingUpdatedPayload }
+  | { type: 'MatchFound'; accountId: string; payload: MatchFoundPayload };
 
 type RoomTable = Record<string, StoredRoom>;
 

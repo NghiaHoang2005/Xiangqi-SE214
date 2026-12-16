@@ -11,6 +11,7 @@ const CONNECT_TIMEOUT_MS = 5000;
 export type ClientAck<T> = Ack<T> | { ok: false; requestId: string; error: ClientError };
 
 let socket: Socket | null = null;
+let restarting = false;
 
 /**
  * The single Socket.IO connection to the backend. Reconnects on its own; the connection
@@ -23,6 +24,7 @@ export function getSocket(): Socket {
 
   socket.on('connect', () => setStatus('connected'));
   socket.on('disconnect', (reason) => {
+    if (restarting) return;
     // Only an explicit client disconnect is final; everything else is retried automatically.
     setStatus(reason === 'io client disconnect' ? 'disconnected' : 'reconnecting');
   });
@@ -38,7 +40,12 @@ export function getSocket(): Socket {
 export function connectSocket(timeoutMs = CONNECT_TIMEOUT_MS): Promise<boolean> {
   const s = getSocket();
   // The handshake authenticates from the cookie, so a renewed session needs a new handshake.
-  if (s.connected) s.disconnect();
+  // Also cancels a pending backoff: while the manager is reconnecting, connect() is a no-op.
+  if (s.active) {
+    restarting = true;
+    s.disconnect();
+    restarting = false;
+  }
   useConnectionStore.getState().setStatus('connecting');
   const connected = new Promise<boolean>((resolve) => {
     const onConnect = () => {

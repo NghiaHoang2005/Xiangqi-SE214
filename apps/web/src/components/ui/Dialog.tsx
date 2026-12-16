@@ -19,6 +19,10 @@ export interface DialogProps {
   description?: string;
   /** Action buttons rendered in the footer (e.g. <Button>, <Button variant="danger">). */
   footer?: ReactNode;
+  /** Shown in a tinted box before the title (Figma UI Kit 46:2870). */
+  icon?: ReactNode;
+  /** False: only the footer buttons close it (no Esc, backdrop click or ✕), for choices that must be explicit. */
+  dismissible?: boolean;
   children?: ReactNode;
 }
 
@@ -26,7 +30,16 @@ export interface DialogProps {
 const FOCUSABLE =
   'a[href],button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex]:not([tabindex="-1"])';
 
-export function Dialog({ open, onClose, title, description, footer, children }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  description,
+  footer,
+  icon,
+  dismissible = true,
+  children,
+}: DialogProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<Element | null>(null);
@@ -39,7 +52,10 @@ export function Dialog({ open, onClose, title, description, footer, children }: 
   useEffect(() => {
     if (!open) return;
     triggerRef.current = document.activeElement;
-    const first = panelRef.current?.querySelector<HTMLElement>(FOCUSABLE);
+    // A footer button marked data-autofocus (e.g. Hủy on a destructive dialog) wins.
+    const first =
+      panelRef.current?.querySelector<HTMLElement>('[data-autofocus]') ??
+      panelRef.current?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
   }, [open]);
 
@@ -56,7 +72,7 @@ export function Dialog({ open, onClose, title, description, footer, children }: 
   /* Focus trap inside the dialog */
   function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key === 'Escape') {
-      onClose();
+      if (dismissible) onClose();
       return;
     }
     if (e.key !== 'Tab') return;
@@ -82,7 +98,7 @@ export function Dialog({ open, onClose, title, description, footer, children }: 
 
   /* Close on backdrop click (not on panel click) */
   function handleBackdropClick(e: MouseEvent<HTMLDivElement>) {
-    if (e.target === e.currentTarget) onClose();
+    if (dismissible && e.target === e.currentTarget) onClose();
   }
 
   if (!open) return null;
@@ -96,18 +112,27 @@ export function Dialog({ open, onClose, title, description, footer, children }: 
         aria-labelledby={titleId}
         className="dialog-panel"
       >
-        <button
-          type="button"
-          className="dialog-close-btn"
-          onClick={onClose}
-          aria-label="Đóng hộp thoại"
-        >
-          ✕
-        </button>
+        {dismissible && (
+          <button
+            type="button"
+            className="dialog-close-btn"
+            onClick={onClose}
+            aria-label="Đóng hộp thoại"
+          >
+            ✕
+          </button>
+        )}
 
-        <h2 id={titleId} className="dialog-title">
-          {title}
-        </h2>
+        <div className={icon ? 'dialog-header has-icon' : 'dialog-header'}>
+          {icon && (
+            <span className="dialog-icon" aria-hidden="true">
+              {icon}
+            </span>
+          )}
+          <h2 id={titleId} className="dialog-title">
+            {title}
+          </h2>
+        </div>
 
         {description && <p className="dialog-description">{description}</p>}
 

@@ -20,15 +20,15 @@ function setup() {
   const join = vi
     .fn()
     .mockResolvedValue({ room: { roomId: 'room', yourSide: 'BLACK' }, changed: false });
-  const getSnapshot = vi.fn().mockResolvedValue({ matchId: 'match' });
-  const timeoutEvents = new EventEmitter();
+  const resumeMatch = vi.fn().mockResolvedValue({ snapshot: { matchId: 'match' } });
+  const endEvents = new EventEmitter();
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
     { join, expireWaitingRooms: vi.fn().mockResolvedValue([]) } as unknown as RoomService,
-    { getSnapshot, timeoutEvents } as unknown as MatchService,
+    { resumeMatch, endEvents } as unknown as MatchService,
     { start: vi.fn(), onModuleDestroy: vi.fn() } as unknown as ClockScheduler,
   );
-  return { gateway, join, getSnapshot, requireGuest };
+  return { gateway, join, resumeMatch, requireGuest };
 }
 
 function socket(ip = '192.0.2.1', guestId = 'guest'): Socket {
@@ -113,7 +113,7 @@ it.each([
 });
 
 it('counts unsuccessful lookups and leaves roomId joins, seat results and JoinMatch resume unchanged', async () => {
-  const { gateway, join, getSnapshot } = setup();
+  const { gateway, join, resumeMatch } = setup();
   join.mockRejectedValue(new DomainException(ErrorCode.ROOM_NOT_FOUND));
   for (let i = 0; i < 10; i++) await gateway.joinRoom(socket(), { joinCode: 'ABCDEFGH' });
   expect(await gateway.joinRoom(socket(), { joinCode: 'ABCDEFGH' })).toMatchObject({
@@ -128,7 +128,7 @@ it('counts unsuccessful lookups and leaves roomId joins, seat results and JoinMa
     expect(await gateway.joinMatch(socket(), { matchId: 'match' })).toMatchObject({ ok: true });
   }
   expect(join).toHaveBeenCalledTimes(21);
-  expect(getSnapshot).toHaveBeenCalledTimes(11);
+  expect(resumeMatch).toHaveBeenCalledTimes(11);
 });
 
 it('preserves authentication errors without spending authenticated quota', async () => {

@@ -9,6 +9,7 @@ export interface PieceTokenProps {
   selected?: boolean;
   isLastMove?: boolean;
   isCaptureTarget?: boolean;
+  inCheck?: boolean;
   onClick?: () => void;
   ariaLabel?: string;
   /** id of the board's piece gradient; unique per board (see XiangqiBoard). */
@@ -71,6 +72,7 @@ export function PieceToken({
   selected = false,
   isLastMove = false,
   isCaptureTarget = false,
+  inCheck = false,
   onClick,
   ariaLabel,
   gradientId = 'piece-wood-gradient',
@@ -89,7 +91,8 @@ export function PieceToken({
     <g
       className={`board-piece-token ${isRed ? 'is-red' : 'is-black'} ${selected ? 'is-selected' : ''} ${
         isLastMove ? 'is-last-move' : ''
-      } ${isCaptureTarget ? 'is-capture-target' : ''}`}
+      } ${isCaptureTarget ? 'is-capture-target' : ''} ${inCheck ? 'is-in-check' : ''}`}
+      data-in-check={inCheck ? 'true' : undefined}
       transform={`translate(${cx}, ${cy})`}
       // Only a clickable piece is a button; otherwise it is a labelled image.
       role={onClick ? 'button' : 'img'}
@@ -156,6 +159,19 @@ export function PieceToken({
           stroke="#eab308"
           strokeWidth="1.8"
           strokeDasharray="3 1.5"
+        />
+      )}
+
+      {/* Checked General alert halo */}
+      {inCheck && (
+        <circle
+          cx="0"
+          cy="0"
+          r={selected ? radius + 4 : radius + 2.5}
+          fill={selected ? 'none' : 'rgba(186, 26, 26, 0.14)'}
+          stroke="#ba1a1a"
+          strokeWidth="2.2"
+          className="piece-check-halo"
         />
       )}
 

@@ -7,48 +7,17 @@ import { PlaceholderPage } from './PlaceholderPage';
 export { HomePage } from './HomePage';
 export { CreateRoomPage } from './CreateRoomPage';
 export { RoomPage } from './RoomPage';
-
-export const AiSetupPage = () => (
-  <PlaceholderPage
-    title="Chơi với máy"
-    description="Chọn phe, đồng hồ và độ khó Dễ/Vừa/Khó."
-    story="US-33"
-  />
-);
+export { AiSetupPage } from './AiSetupPage';
 
 export { MatchPage } from './MatchPage';
 
-export const HistoryPage = () => (
-  <PlaceholderPage
-    title="Lịch sử ván"
-    description="Các ván đã chơi trong 30 ngày, theo chế độ và kết quả."
-    story="US-35"
-  />
-);
+export { HistoryPage } from './history/HistoryPage';
 
-export const ReplayPage = () => (
-  <PlaceholderPage
-    title="Xem lại ván"
-    description="Tua lại ván theo từng nước, bàn chỉ đọc."
-    story="US-36"
-  />
-);
+export { ReplayPage } from './replay/ReplayPage';
 
-export const LoginPage = () => (
-  <PlaceholderPage
-    title="Đăng nhập"
-    description="Đăng nhập hoặc đăng ký bằng email để đấu xếp hạng."
-    story="US-38, US-39"
-  />
-);
-
-export const RankedPage = () => (
-  <PlaceholderPage
-    title="Đấu xếp hạng"
-    description="Elo hiện tại, tìm trận và hủy tìm, đồng hồ 10+5."
-    story="US-41"
-  />
-);
+export { LoginPage } from './auth/LoginPage';
+export { ResetPasswordPage } from './auth/ResetPasswordPage';
+export { RankedPage } from './RankedPage';
 
 export const LeaderboardPage = () => (
   <PlaceholderPage
@@ -66,3 +35,6 @@ export const NotFoundPage = () => (
     </p>
   </section>
 );
+
+export { RegisterPage } from './auth/RegisterPage';
+export { ProfilePage } from './profile/ProfilePage';

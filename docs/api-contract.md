@@ -1,7 +1,8 @@
 # API contract: guest session, rooms, match start, moves
 
 Covers US-11 (SCRUM-72), US-13 (SCRUM-74), US-14 (SCRUM-75), the moves of US-20..22
-(SCRUM-81..83) and the match end of US-17 / US-23 (SCRUM-78, SCRUM-84).
+(SCRUM-81..83), the match end of US-17 / US-23 (SCRUM-78, SCRUM-84), the AI match setup of US-33
+and the AI turn of US-34 (SCRUM-95).
 The types live in `packages/shared` (`guest-session.ts`, `room.ts`, `match.ts`, `events.ts`, `errors.ts`);
 this page explains them. **If this page and the types disagree, the types win**: change the
 types first, then this page.
@@ -151,14 +152,22 @@ orientation, then navigates to `/match/:matchId`.
 
 ### Subscribing — `JoinMatch`
 
-Request `JoinMatchRequest = { matchId }` → Ack `MatchSnapshot`. Not in SRS 9.3: it is how a
+Request `JoinMatchRequest = { matchId, afterPly? }` → Ack `JoinMatchResult`, an additive
+`MatchSnapshot` with `history: MoveAcceptedPayload[]`. Not in SRS 9.3: it is how a
 socket gets the match events and the state after a reload.
 
 - The server joins the socket to the Socket.IO room `match:<matchId>`. A socket that never sent
   `JoinMatch` gets no `MoveAccepted` / `GameEnded`.
 - Socket.IO forgets room membership on reconnect, so the client sends `JoinMatch` on opening
   `/match/:matchId` **and after every reconnect**, then replaces its state with the snapshot.
-- Errors: `NOT_FOUND` (unknown or malformed `matchId`), `ACCESS_DENIED` (no seat in the match).
+- Errors: `NOT_FOUND` (unknown or malformed `matchId`), `ACCESS_DENIED` (missing, invalid or
+  expired session; no seat in the match), `RECONNECT_DENIED` only when the reconnect window of
+  a disconnected seat has expired (see Session resume).
+- `afterPly` is the last committed **move ply** held locally, not a match version. It must be
+  a safe integer in `[0, snapshot.ply]`; null, strings, fractions and future cursors return
+  `VALIDATION_FAILED` with `details.field = 'afterPly'`. Omitted means 0 for older callers.
+  History contains exactly `afterPly < ply <= snapshot.ply`, ordered by ascending ply.
+  Each entry uses the persisted MoveAccepted representation, including moveId and version.
 - Also works on a finished match: `status: 'FINISHED'` and `result` set.
 
 `MatchSnapshot`: `matchId, mode, version, status, timeControl, players, turn, fen, stateHash,
@@ -166,6 +175,56 @@ checkState, lastMove, ply, clocks, serverTime, result`. `ply` is the number of m
 `ply` of `lastMove`, 0 before the first move); `version` also counts the end of the match, so the
 client cannot derive the move count from it. `result` is `{ winner, endReason }`, null while
 in progress. The client finds its side by comparing its `guestId` with `players`.
+
+### Session resume (SCRUM-180)
+
+JoinMatch revalidates the existing HttpOnly guest cookie on every call. Body guestId/side
+are never authorization inputs; tokens are never returned or logged. For a room-backed
+match both the match player and the persisted room seat must agree.
+
+Resume locks room then match; the room lock serializes it with disconnect, which locks only
+the room. The match clock timeout check runs first, so a flag that fell returns the finished
+match instead of a denial. For a still IN_PROGRESS seat,
+`now < disconnectedAt + RECONNECT_GRACE_MS` is required when disconnectedAt exists.
+At the exact deadline and afterwards the Ack is `RECONNECT_DENIED`, with
+`details.reason = 'RECONNECT_WINDOW_EXPIRED'` and the original `policyDeadline`.
+No timestamp is cleared and no deadline is extended, even if the forfeit job is delayed.
+A disconnected seat without a timestamp is also denied (fail closed).
+Before the deadline a valid resume atomically clears disconnectedAt and restores CONNECTED.
+Repeated joins and additional tabs are idempotent. Match version and clocks are not reset.
+A finished match returns its frozen
+board, result and catch-up history without restoring the seat or restarting the clock.
+
+The socket subscribes to both match and room events and registers presence before the next
+gateway move can commit. Snapshot and history are read in one transaction under the same
+match lock as SubmitMove and terminal state writers. History is fetched in one range query
+using the `(match_id, ply)` primary key; there are no queries per move.
+
+Local verification on 2026-12-03 used PostgreSQL 16.16 in a dedicated Docker container,
+the NestJS server and Socket.IO WebSocket transport on the same development machine.
+The test commits 300 legal reversible horse moves through MatchService, then restores
+a persisted RECONNECTING seat on every request with `afterPly=0` (all 300 history entries).
+After 10 warm-up requests, 100 sequential requests measured from emit to decoded Ack
+gave p50 **61.12 ms**, p95 **81.93 ms**, maximum **92.70 ms** (nearest-rank percentiles).
+Every response also verifies all 300 ordered plies and agreement between the last history
+FEN and snapshot. This passes the 2-second p95 target in this local scenario; it does not
+measure connection establishment, WAN latency or production/concurrent resume load.
+Reproduce with a confirmed disposable `TEST_DATABASE_URL` and
+`pnpm --filter @xiangqi/server exec vitest run src/gateway/move-accepted.e2e.test.ts`.
+
+For SCRUM-182: replace local board/version/clocks from the returned snapshot; merge history
+by `(matchId, ply)` or moveId, and use snapshot.ply as the next cursor. Do not replay the
+catch-up moves onto the already current snapshot. Deduplicate buffered live MoveAccepted
+events at or below snapshot.version; apply later versions in order. This covers a committed
+move whose publication arrives after the snapshot. Snapshot fields remain at the top level
+so existing callers can continue replacing state as before.
+
+JoinRoom retains waiting-room restoration, but never restores a started room's seat.
+Started-room callers must complete JoinMatch; JoinRoom cannot clear a reconnect deadline.
+SCRUM-181 must finalize expired seats through `finalizeMatch` with
+`endReason: 'DISCONNECT_FORFEIT'`, using the persisted deadline and rechecking the seat under
+lock. DISCONNECT_FORFEIT is a terminal endReason, not an API error code; resume rejects an
+expired seat but does not schedule or finalize forfeits.
 
 ### Moving — `SubmitMove`
 
@@ -240,8 +299,7 @@ cannot commit. This recovery policy is an implementation choice: the Jira story 
 server deadlines but does not prescribe a restart mechanism.
 
 Only the transaction that changes a running match to TIMEOUT publishes `GameEnded`, after
-commit and within the same per-match publication queue. This is the minimal timeout
-integration pending SCRUM-171's general finalization API. As with `MoveAccepted`, publication
+commit and within the same per-match publication queue. As with `MoveAccepted`, publication
 assumes one gateway process and is best effort: there is no durable event outbox for a
 process failure between commit and emit. A subsequent `JoinMatch` reads the persisted result.
 
@@ -254,12 +312,119 @@ draw. Checkmate and stalemate both lose for the side that cannot move (BR-12, BR
 loses for the side whose clock reached 0 (BR-14). A move that arrives after the deadline is
 answered `GAME_FINISHED` with the finished snapshot and triggers `GameEnded` (FR-18).
 
+Backend end triggers use `GameGateway.finalizeMatch(matchId, { winner, endReason })` to
+keep finalization and publication in the same per-match queue as moves and clock sweeps.
+This is an internal integration point, not a new socket event. Its caller must authorize
+the actor and validate the trigger (resignation, draw agreement or disconnect forfeiture).
+`MatchService.finalizeMatch` performs the transaction and emits the committed end through
+`endEvents`; the gateway forwards it to the match room. The repository uses the same row
+lock and finalization path for explicit ends, timeout and game-ending moves.
+
+Explicit finalization first checks the running clock under the same row lock, using one
+server instant. If the deadline has elapsed, `TIMEOUT` and the opponent's win take precedence
+over the requested reason, even before the next scheduler sweep.
+
+The first committed end wins: later calls return `{ finalized: false, match }` with the
+original result, version, frozen clocks and timestamp, without another write or event.
+`DRAW_AGREEMENT` requires `winner: null`; all other reasons require `RED` or `BLACK`.
+Stalemate is a loss, not a draw. No schema or event payload changes are required.
+New moves after finish return `GAME_FINISHED`; an identical retry of an already committed
+move still returns its original Ack, preserving the SubmitMove idempotency contract.
+Publication remains best effort without an outbox; retries do not republish after a
+commit-to-emit failure. A subsequent snapshot recovers the stored result.
+
+### Resigning — `Resign`
+
+`ResignRequest`: `requestId?, matchId, version`. Ack: the committed `GameEndedPayload`
+(`endReason: RESIGN`, the opponent wins) (UC-10, FR-16). The web app sends it only after the
+player confirms the Đồng ý/Hủy dialog (SRS 9.2). The server must check that the caller holds a
+seat, finalize through `GameGateway.finalizeMatch` (so a clock that already ran out wins, BR-18)
+and broadcast `GameEnded` once. A match that already ended answers `GAME_FINISHED` (E2); a
+repeated `Resign` from the same seat answers the same `GameEndedPayload` without a second event
+(E3). A non-player gets `ACCESS_DENIED` (E1). Server side: SCRUM-174.
+
+### Draw offers — `DrawOffer`, `DrawResponse`
+
+PVP only (UC-09, FR-17, BR-15). `DrawOffer` request: `requestId?, matchId, version`; Ack: the open
+`DrawOfferPayload` `{ matchId, offerId, offeredBy, status, version }`. `DrawResponse` request:
+`requestId?, matchId, offerId, action: ACCEPT | DECLINE`, sent only by the other seat; Ack: the
+closed offer. The server emits `DrawOffer` (same name, server → client) to the match room whenever
+an offer opens (`OPEN`) or closes (`ACCEPTED`, `DECLINED`, `EXPIRED`). Rules: one open offer per
+match (`DRAW_OFFER_PENDING`, E1); a committed move makes it `EXPIRED` (A2); ACCEPT finishes through
+`GameGateway.finalizeMatch` with `DRAW_AGREEMENT`, `winner: null`, then `GameEnded`; a finished
+match answers `GAME_FINISHED`; an answer to an offer that is no longer open answers `NOT_FOUND`;
+the offering seat cannot answer its own offer (`ACCESS_DENIED`); PVE answers `VALIDATION_FAILED`
+(E2, BR-23). `MatchSnapshot.drawOffer` carries the open offer so a reload shows it. Server side:
+SCRUM-176.
+
+### Creating an AI match — `CreateAIMatch`
+
+PVE only (UC-05, FR-28, FR-30, BR-21, AC-18). Request: `timeControl` (one of
+`TIME_CONTROL_PRESETS`), `preferredSide` (`RED`, `BLACK` or `RANDOM`, drawn by the server) and
+`difficulty` (`EASY`, `MEDIUM` or `HARD`). There is no room: the Ack is the `MatchSnapshot` of a new
+`IN_PROGRESS` match with `mode: 'PVE'` and `ai: { side, difficulty }`, and the client opens
+`/match/<matchId>` and sends `JoinMatch` as for any match. The AI seat's `players` entry carries a
+display nickname such as "Máy (Khó)".
+
+When the human plays Black, the AI's opening move is committed before the Ack (ply 1, version 1,
+`actorType: 'AI'`), so the snapshot already has the human to move and no `AIThinking` is sent.
+
+Errors: `VALIDATION_FAILED` with `details.field` and `details.allowed` for a value outside the
+lists above; `AI_UNAVAILABLE` (E2) when the engine cannot start, in which case no match is created.
+Client side: SCRUM-189.
+
+### AI turn — `AIThinking`, `AIError`
+
+PVE only (UC-07, FR-29, BR-22..BR-25). SRS 9.3 lists `matchId; stateVersion; retryable;
+reasonCode?`; here `stateVersion` is `version`, as everywhere else in this contract.
+
+`MatchSnapshot.ai` is `{ side, difficulty, stopped? }` for PVE and absent or null otherwise. While the
+match is `IN_PROGRESS` and `turn === ai.side`, the AI is thinking: the client derives this from
+any snapshot (JoinMatch, reload, rejection), not only from the event.
+
+`AIThinkingPayload`: `matchId, version, side, attempt, startedAt`. Emitted to `match:<matchId>`
+right after the human move is committed and its `MoveAccepted` sent, before each search. `version`
+is the version the engine searches from. `attempt` is 1, then 2 for the single retry (UC-07 E2).
+When human picks Black, the opening AI move is committed inside `CreateAIMatch` and no event is sent.
+
+The result is an ordinary `MoveAccepted` with `actorType: 'AI'` and a server-generated `moveId`,
+re-validated by the Rules Engine first (BR-23). If the AI move ends the game, `GameEnded` follows.
+If the match ends while the engine is searching (timeout, resign), the result is discarded and
+only `GameEnded` is sent. The AI clock runs during the search (BR-24); the client keeps counting
+down the AI side as for any turn.
+
+`AIErrorPayload`: `matchId, version, side, retryable, reasonCode: 'AI_UNAVAILABLE'`. Emitted once
+when both attempts fail. Nothing is committed, the snapshot is unchanged and the AI clock keeps
+running, so an engine that never recovers loses on time (BR-14). With `retryable: true` the client
+shows the `AI_UNAVAILABLE` message with "Thử lại", which sends `JoinMatch` (with `afterPly`): if it is
+the AI's turn, no search is running and `ai.stopped` is not set, the server starts a new one and
+emits `AIThinking` again. The same rule restarts the AI turn after a server restart, and also after
+a reconnect, since the client re-sends `JoinMatch` then.
+
+`retryable: false` means the engine gives up on this match: the server stores `ai.stopped = true`
+before emitting the error and from then on starts no search for it, whatever sends `JoinMatch`
+(reconnect, reload, server restart). The match stays `IN_PROGRESS` with the AI to move, so its clock
+runs out (BR-14) unless the player resigns first. The client shows the message without "Thử lại"
+whenever `ai.stopped` is set and it is the AI's turn, so a reload shows it from the snapshot alone.
+
+Client rules: ignore an `AIThinking` or `AIError` whose `version` is lower than the local version
+or whose `matchId` is another match. Show the thinking state as text ("Máy đang nghĩ…", NFR-16)
+and keep the board locked; clear it on `MoveAccepted`, `GameEnded`, or `AIError`. Server side:
+SCRUM-191; client side: SCRUM-192.
+
 ### Mock backend
 
 `pnpm --filter @xiangqi/web dev:mock` plays both seats in two tabs. To try the rollback UI, run
 `localStorage.setItem('xq.mock.rejectNextMove', 'STALE_STATE')` (any `MOVE_REJECTION_CODES`
 value) in the console: the next `SubmitMove` is refused with that code. The mock checks the
 timeout only when a move or `JoinMatch` arrives.
+
+PVE: the mock AI answers after 800 ms with a capture or a random legal move (not the real engine).
+`localStorage.setItem('xq.mock.aiFailNextTurn', 'retry' | 'fail' | 'fatal')` makes the next AI
+turn fail its first attempt only, both attempts (`AIError`, retryable), or both without retry
+(`fatal` also sets `ai.stopped`, so no later `JoinMatch` restarts it).
+`localStorage.setItem('xq.mock.aiUnavailable', '1')` makes `CreateAIMatch` answer `AI_UNAVAILABLE`.
+Tests can seed a PVE match directly with `storeAIMatch`, which builds it the same way.
 
 ## Flow
 
@@ -283,3 +448,46 @@ Confirmed by the team on 2026-11-25:
 1. Nickname length 2–20 (`NICKNAME_MIN_LENGTH`, `NICKNAME_MAX_LENGTH`). The DB column allows 32.
 2. Join code alphabet without `0 O 1 I L U` (`JOIN_CODE_ALPHABET`).
 3. `SameSite=Lax`. It must become `None` (with `Secure`) if FE and BE are ever deployed on different sites.
+
+## Seat connection notification — `ConnectionState`
+
+`ServerEventPayloads.ConnectionState` is the exported `ConnectionStatePayload`:
+
+```ts
+| {
+    matchId: string;
+    side: 'RED' | 'BLACK';
+    connectionState: 'RECONNECTING';
+    disconnectedAt: string;
+    policyDeadline: string;
+  }
+| {
+    matchId: string;
+    side: 'RED' | 'BLACK';
+    connectionState: 'CONNECTED';
+    disconnectedAt: null;
+    policyDeadline: null;
+  }
+```
+
+Both timestamps are server-generated ISO 8601 UTC strings, with milliseconds.
+`policyDeadline = new Date(Date.parse(disconnectedAt) + RECONNECT_GRACE_MS).toISOString()`;
+`RECONNECT_GRACE_MS` is 600000 (10 minutes). Repeated disconnect callbacks do not reset
+`disconnectedAt` or extend this deadline. The room seat remains the persistent source of truth.
+
+Only a transition from CONNECTED for an authenticated seat in an IN_PROGRESS room-backed
+match emits this notification. It goes to the opponent's connected sockets subscribed to
+that room or match, never spectators or the disconnected player's other sessions.
+A successful JoinMatch alone registers presence; JoinRoom is not required. Another live
+socket for the same guest and room-backed match suppresses the disconnect transition.
+Presence joins and disconnect callbacks are serialized per authenticated guest in the
+single gateway process, including joins still awaiting authorization. Waiting rooms keep
+DISCONNECTED and RoomUpdated behavior without ConnectionState notifications.
+
+On a successful active-seat restoration, ConnectionState is also emitted with
+`connectionState: 'CONNECTED'`, `disconnectedAt: null` and `policyDeadline: null`, to the
+same recipients as RECONNECTING: the opponent's sockets subscribed to that room or match.
+No transition event is emitted for repeated resume or a finished match.
+The deadline is enforced by JoinMatch; connection tracking itself performs no scheduler,
+forfeit, clock pause, move or result mutation. Finished matches emit no disconnect event.
+Multi-process presence would require shared socket membership and serialization before scaling.

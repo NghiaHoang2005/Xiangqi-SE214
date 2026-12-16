@@ -15,14 +15,14 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
     release = resolve;
   });
   const order: string[] = [];
-  const timeoutEvents = new EventEmitter();
+  const endEvents = new EventEmitter();
   const submitMove = vi.fn(async () => {
     await committing;
     return { payload: { matchId: 'match-a', version: 1 }, replayed: false };
   });
   const checkTimeout = vi.fn(async () => {
     order.push('timeout commit');
-    timeoutEvents.emit('timeout', { matchId: 'match-a', version: 2 });
+    endEvents.emit('ended', { matchId: 'match-a', version: 2 });
   });
   const getSnapshot = vi.fn(async () => {
     order.push('snapshot');
@@ -32,11 +32,12 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
     { require: vi.fn().mockResolvedValue({ guestId: 'red' }) } as unknown as GuestSessionService,
     {} as RoomService,
     {
-      timeoutEvents,
+      endEvents,
       submitMove,
       checkTimeout,
-      getSnapshot,
+      resumeMatch: async () => ({ snapshot: await getSnapshot(), roomId: null }),
       expiredMatchIds: vi.fn().mockResolvedValue(['match-a']),
+      expiredDisconnectMatchIds: vi.fn().mockResolvedValue([]),
     } as unknown as MatchService,
     {
       start: (work: () => Promise<void>) => {
@@ -82,6 +83,6 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
   } finally {
     release();
     await gateway.onModuleDestroy();
-    expect(timeoutEvents.listenerCount('timeout')).toBe(0);
+    expect(endEvents.listenerCount('ended')).toBe(0);
   }
 });

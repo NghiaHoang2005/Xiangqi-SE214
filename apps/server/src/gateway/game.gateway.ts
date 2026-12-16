@@ -15,15 +15,22 @@ import {
   SystemEvent,
   type Ack,
   type CloseRoomRequest,
+  type ConnectionStatePayload,
   type CreateRoomRequest,
+  type CreateAIMatchRequest,
+  type CreateAIMatchResult,
   type GuestSessionView,
   type JoinRoomRequest,
   type JoinMatchRequest,
-  type MatchSnapshot,
+  type JoinMatchResult,
   type MatchStartedPayload,
   type PingResult,
   type RequestEnvelope,
   type RoomView,
+  type ResignRequest,
+  type DrawOfferPayload,
+  type DrawOfferRequest,
+  type DrawResponseRequest,
   type SubmitMoveRequest,
   type MoveAcceptedPayload,
   type GameEndedPayload,
@@ -31,6 +38,7 @@ import {
 import type { Server, Socket } from 'socket.io';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
+import type { MatchEnd } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
@@ -62,8 +70,10 @@ export class GameGateway
   private expiryRun?: Promise<void>;
   private readonly roomCodeRateLimiter = new RoomCodeRateLimiter();
   private readonly clientIp = new ClientIpResolver(process.env.TRUSTED_PROXY_CIDRS);
+  private readonly presenceOperations = new Map<string, Promise<unknown>>();
+  private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
-  private readonly publishTimeout = (payload: GameEndedPayload): void => {
+  private readonly publishEnded = (payload: GameEndedPayload): void => {
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
     } catch {
@@ -84,7 +94,7 @@ export class GameGateway
   ) {}
 
   afterInit(server: Server): void {
-    this.matches.timeoutEvents.on('timeout', this.publishTimeout);
+    this.matches.endEvents.on('ended', this.publishEnded);
     this.clockScheduler.start(async () => {
       const expired = await this.matches.expiredMatchIds();
       const results = await Promise.allSettled(
@@ -95,6 +105,17 @@ export class GameGateway
       results.forEach((result, i) => {
         if (result.status === 'rejected') {
           this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
+        }
+      });
+      const disconnected = await this.matches.expiredDisconnectMatchIds();
+      const forfeits = await Promise.allSettled(
+        disconnected.map((matchId) =>
+          this.inMatchOrder(matchId, () => this.matches.checkDisconnectForfeit(matchId)),
+        ),
+      );
+      forfeits.forEach((result, i) => {
+        if (result.status === 'rejected') {
+          this.logger.warn(`Disconnect forfeit check failed matchId=${disconnected[i]}`);
         }
       });
     });
@@ -119,8 +140,9 @@ export class GameGateway
 
   async onModuleDestroy(): Promise<void> {
     await this.clockScheduler.onModuleDestroy();
+    await Promise.allSettled(this.presenceOperations.values());
     await Promise.allSettled(this.matchOperations.values());
-    this.matches.timeoutEvents.off('timeout', this.publishTimeout);
+    this.matches.endEvents.off('ended', this.publishEnded);
     clearInterval(this.expiryTimer);
     await this.expiryRun;
   }
@@ -129,20 +151,54 @@ export class GameGateway
     this.logger.log(`socket connected id=${client.id}`);
     const guestId = client.data.guestId as string | undefined;
     if (guestId) {
+      this.addGuestSocket(guestId, client);
       client.on('disconnecting', () => {
-        for (const name of client.rooms) {
-          if (!name.startsWith('room:')) continue;
-          const roomId = name.slice('room:'.length);
-          setImmediate(() => {
-            void this.rooms
-              .disconnect(roomId, guestId, () => this.hasRoomSocket(name, guestId))
-              .then((room) => {
-                if (room) this.queueRoomEvents(room);
-              })
-              .catch(() => this.logger.warn(`Room disconnect update failed roomId=${roomId}`));
-          });
-        }
+        this.removeGuestSocket(guestId, client);
+        const names = new Set(client.rooms);
+        setImmediate(() => {
+          void this.inPresenceOrder(guestId, async () => {
+            for (const roomId of client.data.presenceRooms ?? []) names.add(socketRoomName(roomId));
+            for (const name of names) {
+              if (!name.startsWith('room:')) continue;
+              const roomId = name.slice('room:'.length);
+              const matchId = await this.rooms.matchIdForRoom(roomId);
+              const update = () => this.markSeatDisconnected(roomId, guestId);
+              // Waiting rooms have no match, so they skip the per-match queue entirely.
+              await (matchId ? this.inMatchOrder(matchId, update) : update());
+            }
+          }).catch(() => this.logger.warn('Seat disconnect update failed'));
+        });
       });
+    }
+  }
+
+  private async markSeatDisconnected(roomId: string, guestId: string): Promise<void> {
+    const room = await this.rooms.disconnect(roomId, guestId, () =>
+      this.hasRoomSocket(roomId, guestId),
+    );
+    if (!room) return;
+    const { connectionChange, ...view } = room;
+    this.queueRoomEvents(view);
+    if (!connectionChange) return;
+    const seated = view.seats.map((seat) => seat.guestId);
+    this.notifyOpponents(roomId, guestId, seated, connectionChange);
+  }
+
+  private notifyOpponents(
+    roomId: string,
+    guestId: string,
+    seatedGuestIds: Array<string | null>,
+    payload: ConnectionStatePayload,
+  ): void {
+    const roomName = socketRoomName(roomId);
+    const matchRoom = `match:${payload.matchId}`;
+    for (const opponent of seatedGuestIds) {
+      if (!opponent || opponent === guestId) continue;
+      for (const socket of this.connectedSockets(opponent)) {
+        if (socket.rooms.has(roomName) || socket.rooms.has(matchRoom)) {
+          socket.emit(ServerEvent.ConnectionState, payload);
+        }
+      }
     }
   }
 
@@ -161,10 +217,13 @@ export class GameGateway
     @MessageBody() payload: CreateRoomRequest | undefined,
   ): Promise<Ack<RoomView>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      const room = await this.rooms.create(guest.guestId, payload);
-      await client.join(socketRoomName(room.roomId));
-      return room;
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        const room = await this.rooms.create(guest.guestId, payload);
+        await client.join(socketRoomName(room.roomId));
+        this.trackRoom(client, room.roomId);
+        return room;
+      });
     });
   }
 
@@ -187,20 +246,23 @@ export class GameGateway
     @MessageBody() payload: JoinRoomRequest | undefined,
   ): Promise<Ack<RoomView>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      // Count malformed code attempts too. Only an explicit roomId-only request is exempt.
-      if (payload?.roomId === undefined || payload?.joinCode !== undefined) {
-        this.roomCodeRateLimiter.consume(
-          this.clientIp.resolve(
-            client.conn.remoteAddress,
-            client.handshake.headers['x-forwarded-for'],
-          ),
-        );
-      }
-      const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
-      await client.join(socketRoomName(room.roomId));
-      if (changed) this.queueRoomEvents(room, started);
-      return room;
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        // Count malformed code attempts too. Only an explicit roomId-only request is exempt.
+        if (payload?.roomId === undefined || payload?.joinCode !== undefined) {
+          this.roomCodeRateLimiter.consume(
+            this.clientIp.resolve(
+              client.conn.remoteAddress,
+              client.handshake.headers['x-forwarded-for'],
+            ),
+          );
+        }
+        const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
+        await client.join(socketRoomName(room.roomId));
+        this.trackRoom(client, room.roomId);
+        if (changed) this.queueRoomEvents(room, started);
+        return room;
+      });
     });
   }
 
@@ -208,14 +270,39 @@ export class GameGateway
   joinMatch(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: JoinMatchRequest | undefined,
-  ): Promise<Ack<MatchSnapshot>> {
+  ): Promise<Ack<JoinMatchResult>> {
+    return runHandler(payload, async () => {
+      return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
+        const guest = await this.authenticateGuest(client);
+        return this.inMatchOrder(payload?.matchId, async () => {
+          const { snapshot, roomId, connectionChange, opponentConnection } =
+            await this.matches.resumeMatch(guest.guestId, payload);
+          await client.join(`match:${snapshot.matchId}`);
+          if (roomId) {
+            this.trackRoom(client, roomId);
+            await client.join(socketRoomName(roomId));
+          }
+          if (connectionChange && roomId) {
+            const players = Object.values(snapshot.players).map((player) => player.guestId);
+            this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
+          }
+          // Live ConnectionState events missed while offline are not replayed, so the
+          // rejoining socket gets the opponent's current state; it arrives before the Ack.
+          if (opponentConnection) client.emit(ServerEvent.ConnectionState, opponentConnection);
+          return snapshot;
+        });
+      });
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.CreateAIMatch)
+  createAIMatch(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CreateAIMatchRequest | undefined,
+  ): Promise<Ack<CreateAIMatchResult>> {
     return runHandler(payload, async () => {
       const guest = await this.authenticateGuest(client);
-      return this.inMatchOrder(payload?.matchId, async () => {
-        const snapshot = await this.matches.getSnapshot(guest.guestId, payload?.matchId);
-        await client.join(`match:${snapshot.matchId}`);
-        return snapshot;
-      });
+      return this.matches.createAIMatch(guest.guestId, payload);
     });
   }
 
@@ -240,6 +327,7 @@ export class GameGateway
             );
           }
         }
+        if (result.expiredOffer) this.publishDrawOffer(result.expiredOffer);
         if (result.ended) {
           // A game-ending move is followed by GameEnded, exactly once per match (UC-13).
           try {
@@ -255,6 +343,78 @@ export class GameGateway
         return result.payload;
       });
     });
+  }
+
+  @SubscribeMessage(ClientEvent.Resign)
+  resign(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: ResignRequest | undefined,
+  ): Promise<Ack<GameEndedPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(guest.guestId, payload));
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.DrawOffer)
+  offerDraw(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: DrawOfferRequest | undefined,
+  ): Promise<Ack<DrawOfferPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const offer = await this.matches.offerDraw(guest.guestId, payload);
+        this.publishDrawOffer(offer);
+        return offer;
+      });
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.DrawResponse)
+  answerDraw(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: DrawResponseRequest | undefined,
+  ): Promise<Ack<DrawOfferPayload>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.inMatchOrder(payload?.matchId, async () => {
+        const { offer, ended } = await this.matches.answerDraw(guest.guestId, payload);
+        this.publishDrawOffer(offer);
+        if (ended) this.publishEnded(ended);
+        return offer;
+      });
+    });
+  }
+
+  private publishDrawOffer(offer: DrawOfferPayload): void {
+    try {
+      this.server.to(`match:${offer.matchId}`).emit(ServerEvent.DrawOffer, offer);
+    } catch {
+      this.logger.warn(`DrawOffer delivery failed matchId=${offer.matchId}`);
+    }
+  }
+
+  /** Trusted backend entry point for end triggers. */
+  finalizeMatch(matchId: string, end: MatchEnd) {
+    return this.inMatchOrder(matchId, () => this.matches.finalizeMatch(matchId, end));
+  }
+
+  private trackRoom(client: Socket, roomId: string): void {
+    const rooms: Set<string> = (client.data.presenceRooms ??= new Set<string>());
+    rooms.add(roomId);
+  }
+
+  private async inPresenceOrder<T>(guestId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.presenceOperations.get(guestId) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(work);
+    this.presenceOperations.set(guestId, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.presenceOperations.get(guestId) === operation)
+        this.presenceOperations.delete(guestId);
+    }
   }
 
   private async inMatchOrder<T>(matchId: unknown, work: () => Promise<T>): Promise<T> {
@@ -299,12 +459,27 @@ export class GameGateway
     });
   }
 
-  private hasRoomSocket(name: string, guestId: string): boolean {
-    const namespace = this.server.sockets;
-    for (const socketId of namespace.adapter.rooms.get(name) ?? []) {
-      if (namespace.sockets.get(socketId)?.data.guestId === guestId) return true;
-    }
-    return false;
+  private addGuestSocket(guestId: string, socket: Socket): void {
+    const sockets = this.guestSockets.get(guestId) ?? new Set<Socket>();
+    sockets.add(socket);
+    this.guestSockets.set(guestId, sockets);
+  }
+
+  private removeGuestSocket(guestId: string, socket: Socket): void {
+    const sockets = this.guestSockets.get(guestId);
+    sockets?.delete(socket);
+    if (sockets?.size === 0) this.guestSockets.delete(guestId);
+  }
+
+  private connectedSockets(guestId: string): Socket[] {
+    return [...(this.guestSockets.get(guestId) ?? [])].filter((socket) => socket.connected);
+  }
+
+  private hasRoomSocket(roomId: string, guestId: string): boolean {
+    const name = socketRoomName(roomId);
+    return this.connectedSockets(guestId).some(
+      (socket) => socket.rooms.has(name) || socket.data.presenceRooms?.has(roomId),
+    );
   }
 
   private async expireRooms(): Promise<void> {

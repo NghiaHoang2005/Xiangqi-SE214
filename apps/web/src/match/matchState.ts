@@ -4,7 +4,9 @@ import type {
   ClockState,
   GameEndedPayload,
   GameMode,
+  JoinMatchResult,
   LastMove,
+  MatchAi,
   MatchPlayer,
   MatchResult,
   MatchSnapshot,
@@ -12,6 +14,7 @@ import type {
   MoveAcceptedPayload,
   Piece,
   PieceType,
+  PlayerRatingChange,
   Side,
   TimeControl,
 } from '@xiangqi/shared';
@@ -32,6 +35,12 @@ export interface MatchState {
   ply: number;
   clocks: ClockState;
   result: MatchResult | null;
+  /** Committed moves from ply 1 without gaps; its length is the next JoinMatch afterPly. */
+  history: MoveAcceptedPayload[];
+  /** PVE only. */
+  ai: MatchAi | null;
+  /** Ranked only: settled Elo changes for both sides (UC-19). */
+  ratingChanges: Record<Side, PlayerRatingChange> | null;
 }
 
 export type MoveUpdate =
@@ -59,7 +68,55 @@ export function stateFromSnapshot(snapshot: MatchSnapshot): MatchState | null {
     ply: snapshot.ply,
     clocks: snapshot.clocks,
     result: snapshot.result,
+    history: [],
+    ai: snapshot.ai ?? null,
+    ratingChanges: snapshot.ratingChanges ?? null,
   };
+}
+
+/**
+ * Merges moves by ply, keeping only the gap-free run from ply 1 up to `maxPly`, so a move whose
+ * predecessors are missing waits for the next catch-up instead of corrupting the cursor.
+ */
+export function mergeHistory(
+  known: readonly MoveAcceptedPayload[],
+  incoming: readonly MoveAcceptedPayload[],
+  maxPly = Infinity,
+): MoveAcceptedPayload[] {
+  const byPly = new Map<number, MoveAcceptedPayload>();
+  for (const move of [...known, ...incoming]) {
+    if (move.ply <= maxPly && !byPly.has(move.ply)) byPly.set(move.ply, move);
+  }
+  const merged: MoveAcceptedPayload[] = [];
+  for (let ply = 1; byPly.has(ply); ply++) merged.push(byPly.get(ply)!);
+  return merged;
+}
+
+export type SnapshotUpdate =
+  | { kind: 'replaced'; state: MatchState }
+  /** Older than the board on screen (a live move overtook it); only its history was used. */
+  | { kind: 'kept'; state: MatchState }
+  | { kind: 'unreadable' };
+
+/**
+ * Applies a JoinMatch result or a rejection snapshot (US-29): the snapshot replaces board,
+ * version and clocks, and its catch-up history is merged rather than replayed.
+ */
+export function applySnapshot(
+  current: MatchState | null,
+  snapshot: MatchSnapshot & Partial<Pick<JoinMatchResult, 'history'>>,
+): SnapshotUpdate {
+  const incoming = snapshot.history ?? [];
+  const known = current?.matchId === snapshot.matchId ? current.history : [];
+  if (current && !shouldReplaceWith(current, snapshot)) {
+    return {
+      kind: 'kept',
+      state: { ...current, history: mergeHistory(known, incoming, current.ply) },
+    };
+  }
+  const next = stateFromSnapshot(snapshot);
+  if (!next) return { kind: 'unreadable' };
+  return { kind: 'replaced', state: { ...next, history: mergeHistory(known, incoming, next.ply) } };
 }
 
 /** A snapshot never rolls the board back past a move this client already applied. */
@@ -81,6 +138,7 @@ export function applyMoveAccepted(state: MatchState, move: MoveAcceptedPayload):
     kind: 'applied',
     state: {
       ...state,
+      history: mergeHistory(state.history, [move]),
       version: move.version,
       position,
       checkState: move.checkState,
@@ -101,6 +159,11 @@ export function applyGameEnded(state: MatchState, end: GameEndedPayload): MatchS
     result: { winner: end.winner, endReason: end.endReason },
     clocks: end.clocks,
   };
+}
+
+/** UC-07: derived from the state, so a reload during the AI turn still shows it. */
+export function isAiTurn(state: MatchState): boolean {
+  return state.status === 'IN_PROGRESS' && state.ai?.side === state.position.turn;
 }
 
 export function sideOf(state: MatchState, guestId: string | undefined): Side | null {

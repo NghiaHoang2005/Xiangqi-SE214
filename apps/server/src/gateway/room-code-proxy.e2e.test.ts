@@ -55,9 +55,10 @@ async function start(trusted = '127.0.0.1/32,::1/128') {
           join,
           expireWaitingRooms: vi.fn().mockResolvedValue([]),
           disconnect: vi.fn().mockResolvedValue(null),
+          matchIdForRoom: vi.fn().mockResolvedValue(null),
         },
       },
-      { provide: MatchService, useValue: { timeoutEvents: new EventEmitter() } },
+      { provide: MatchService, useValue: { endEvents: new EventEmitter() } },
       { provide: ClockScheduler, useValue: { start: vi.fn(), onModuleDestroy: vi.fn() } },
     ],
   }).compile();
