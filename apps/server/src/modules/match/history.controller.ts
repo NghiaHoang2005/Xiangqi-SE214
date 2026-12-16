@@ -60,18 +60,23 @@ function historyFilter(guestId: string, query: Record<string, unknown>): Prisma.
     endedAt: { gte: new Date(Date.now() - rangeDays * DAY_MS) },
     endReason: { not: null },
     ...(mode === 'ALL' ? {} : { mode }),
-    OR: (['RED', 'BLACK'] as const).map((side) => {
+    OR: (['RED', 'BLACK'] as const).map((side): Prisma.MatchWhereInput => {
       const opponent = side === 'RED' ? 'BLACK' : 'RED';
-      const opponentKey = side === 'RED' ? 'blackGuest' : 'redGuest';
+      const opponentName: Prisma.GuestSessionWhereInput = {
+        nickname: { contains: nickname, mode: 'insensitive' },
+      };
+      const participant = side === 'RED' ? { redGuestId: guestId } : { blackGuestId: guestId };
+      const namedOpponent =
+        side === 'RED' ? { blackGuest: opponentName } : { redGuest: opponentName };
       return {
-        [side === 'RED' ? 'redGuestId' : 'blackGuestId']: guestId,
+        ...participant,
         ...(outcome === 'ALL'
           ? {}
           : { winner: outcome === 'DRAW' ? null : outcome === 'WIN' ? side : opponent }),
         ...(search
           ? {
               OR: [
-                { [opponentKey]: { nickname: { contains: nickname, mode: 'insensitive' } } },
+                namedOpponent,
                 ...('ai master'.includes(search.toLowerCase()) ? [{ aiSide: opponent }] : []),
                 ...(code ? [code] : []),
               ],
