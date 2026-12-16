@@ -139,7 +139,7 @@ describe('MatchService SubmitMove', () => {
       const { service, match, request, tx, now } = fixture();
       now.mockReturnValue(new Date(Date.parse('2026-11-29T10:00:00.000Z') + elapsed));
       const published = vi.fn();
-      service.timeoutEvents.on('timeout', published);
+      service.endEvents.on('ended', published);
       if (elapsed < 600000) {
         expect((await service.submitMove(match.redGuestId!, request)).payload.clocks.redMs).toBe(1);
         expect(published).not.toHaveBeenCalled();
@@ -158,7 +158,7 @@ describe('MatchService SubmitMove', () => {
     const { service, match, request, transaction, now } = fixture();
     now.mockReturnValue(new Date('2026-11-29T10:10:00.000Z'));
     const published = vi.fn();
-    service.timeoutEvents.on('timeout', published);
+    service.endEvents.on('ended', published);
     const work = transaction.getMockImplementation()!;
     transaction.mockImplementation(async (callback) => {
       await work(callback);

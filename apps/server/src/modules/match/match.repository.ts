@@ -9,7 +9,14 @@ import type {
   PrismaClient,
   Side,
 } from '@prisma/client';
-import { ErrorCode, type MoveRejectionCode, type Piece, type Square } from '@xiangqi/shared';
+import {
+  END_REASONS,
+  ErrorCode,
+  type DrawOfferPayload,
+  type MoveRejectionCode,
+  type Piece,
+  type Square,
+} from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { ClockService, type ClockedMatch } from '../clock/clock.service';
@@ -67,20 +74,38 @@ export type RunningMatch = ClockedMatch & Pick<Match, 'matchId'>;
  * MoveRejected snapshot from it (docs/api-contract.md section 6).
  */
 export type CommitResult =
-  | { status: 'accepted'; move: Move; match: Match; replayed: boolean }
-  | { status: 'rejected'; code: MoveRejectionCode; match: Match; timedOut?: boolean };
+  | {
+      status: 'accepted';
+      move: Move;
+      match: Match;
+      replayed: boolean;
+      expiredOffer?: DrawOfferPayload;
+    }
+  | {
+      status: 'rejected';
+      code: MoveRejectionCode;
+      match: Match;
+      timedOut?: boolean;
+      finalized?: boolean;
+    };
 
 const sameSquare = (stored: Prisma.JsonValue, square: Square) => {
   const s = stored as Partial<Square> | null;
   return s?.file === square.file && s?.rank === square.rank;
 };
 
-const finished = (end: MatchEnd, now: Date) => ({
-  status: 'FINISHED' as const,
-  winner: end.winner,
-  endReason: end.endReason,
-  endedAt: now,
-});
+export function openDrawOffer(match: Match): DrawOfferPayload | undefined {
+  if (match.status !== 'IN_PROGRESS' || !match.drawOfferId || !match.drawOfferedBy) return;
+  return {
+    matchId: match.matchId,
+    offerId: match.drawOfferId,
+    offeredBy: match.drawOfferedBy,
+    version: match.version,
+    status: 'OPEN',
+  };
+}
+
+export const clearDrawOffer = { drawOfferId: null, drawOfferedBy: null } as const;
 
 @Injectable()
 export class MatchRepository {
@@ -89,11 +114,34 @@ export class MatchRepository {
     private readonly clock: ClockService,
   ) {}
 
+  createAIMatch<T>(
+    data: Prisma.MatchUncheckedCreateInput,
+    buildResult: (tx: Prisma.TransactionClient, match: Match) => Promise<T>,
+  ): Promise<T> {
+    return this.db.$transaction(async (tx) => {
+      const match = await tx.match.create({ data });
+      return buildResult(tx, match);
+    });
+  }
+
   runningMatches(): Promise<RunningMatch[]> {
     return this.db.match.findMany({
       where: { status: 'IN_PROGRESS' },
       select: { matchId: true, status: true, turn: true, clocks: true },
     });
+  }
+
+  async disconnectedMatchIds(cutoff: Date): Promise<string[]> {
+    const matches = await this.db.match.findMany({
+      where: {
+        status: 'IN_PROGRESS',
+        room: {
+          seats: { some: { connectionState: 'RECONNECTING', disconnectedAt: { lte: cutoff } } },
+        },
+      },
+      select: { matchId: true },
+    });
+    return matches.map(({ matchId }) => matchId);
   }
 
   /** Caller holds the row lock. Re-reading under that lock makes stale sweeps harmless. */
@@ -103,12 +151,59 @@ export class MatchRepository {
     now: Date,
   ): Promise<Match | null> {
     if (!this.clock.expired(match, now)) return null;
+    return this.finalizeLocked(
+      tx,
+      match,
+      { winner: match.turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' },
+      now,
+    );
+  }
+
+  /** Internal callers must validate the trigger and authorize its actor before finalizing. */
+  async finalizeMatch(matchId: string, end: MatchEnd) {
+    return this.withLockedMatch(matchId, async (tx, match) => {
+      const now = this.clock.now();
+      // An elapsed deadline takes precedence even before the next scheduler sweep.
+      const ended =
+        (await this.timeoutLocked(tx, match, now)) ??
+        (await this.finalizeLocked(tx, match, end, now));
+      return { match: ended ?? match, finalized: ended !== null };
+    });
+  }
+
+  /** Caller holds the row lock; null means another end already won, with no write. */
+  async finalizeLocked(
+    tx: Prisma.TransactionClient,
+    match: Match,
+    end: MatchEnd,
+    now: Date,
+    moveState?: Pick<AcceptedMove, 'snapshot' | 'clocks' | 'turn'>,
+    clocks?: Prisma.InputJsonValue,
+  ): Promise<Match | null> {
+    if (match.status !== 'IN_PROGRESS') return null;
+    if (
+      !(END_REASONS as readonly string[]).includes(end.endReason) ||
+      (end.endReason === 'DRAW_AGREEMENT'
+        ? end.winner !== null
+        : end.winner !== 'RED' && end.winner !== 'BLACK')
+    ) {
+      throw new DomainException(ErrorCode.VALIDATION_FAILED, 'Invalid match result');
+    }
     return tx.match.update({
       where: { matchId: match.matchId },
       data: {
-        ...finished({ winner: match.turn === 'RED' ? 'BLACK' : 'RED', endReason: 'TIMEOUT' }, now),
-        clocks: { ...this.clock.remaining(match, now), turnStartedAt: now.toISOString() },
-        version: { increment: 1 },
+        ...(moveState ? { snapshot: moveState.snapshot, turn: moveState.turn } : {}),
+        status: 'FINISHED',
+        winner: end.winner,
+        endReason: end.endReason,
+        ...(match.drawOfferId ? clearDrawOffer : {}),
+        endedAt: now,
+        clocks: moveState?.clocks ??
+          clocks ?? {
+            ...this.clock.remaining(match, now),
+            turnStartedAt: now.toISOString(),
+          },
+        version: moveState ? match.version + 1 : { increment: 1 },
       },
     });
   }
@@ -117,9 +212,17 @@ export class MatchRepository {
   async withLockedMatch<T>(
     matchId: string,
     work: (tx: Prisma.TransactionClient, match: Match) => Promise<T>,
+    lockRoom = false,
   ): Promise<T> {
     if (!UUID.test(matchId)) throw new DomainException(ErrorCode.NOT_FOUND);
     return this.db.$transaction(async (tx) => {
+      // Serializes resume with disconnect, which holds only the room lock.
+      if (lockRoom)
+        await tx.$queryRaw`
+        SELECT room_id FROM room
+        WHERE room_id = (SELECT room_id FROM match WHERE match_id = ${matchId}::uuid)
+        FOR UPDATE
+      `;
       const locked = await tx.$queryRaw<Array<{ match_id: string }>>`
         SELECT match_id FROM "match" WHERE match_id = ${matchId}::uuid FOR UPDATE
       `;
@@ -194,15 +297,15 @@ export class MatchRepository {
 
       if (decision.kind === 'reject') {
         if (!decision.end) return reject(decision.code, match);
-        const ended = await tx.match.update({
-          where: { matchId },
-          data: {
-            ...finished(decision.end, now),
-            clocks: decision.end.clocks,
-            version: { increment: 1 },
-          },
-        });
-        return reject(decision.code, ended);
+        const ended = await this.finalizeLocked(
+          tx,
+          match,
+          decision.end,
+          now,
+          undefined,
+          decision.end.clocks,
+        );
+        return { ...(await reject(decision.code, ended!)), finalized: true };
       }
 
       const version = match.version + 1;
@@ -229,17 +332,26 @@ export class MatchRepository {
           createdAt: now,
         },
       });
-      const updated = await tx.match.update({
-        where: { matchId },
-        data: {
-          snapshot: decision.snapshot,
-          clocks: decision.clocks,
-          turn: decision.turn,
-          version,
-          ...(decision.end ? finished(decision.end, now) : {}),
-        },
-      });
-      return { status: 'accepted', move, match: updated, replayed: false };
+      const offer = openDrawOffer(match);
+      const updated = decision.end
+        ? (await this.finalizeLocked(tx, match, decision.end, now, decision))!
+        : await tx.match.update({
+            where: { matchId },
+            data: {
+              snapshot: decision.snapshot,
+              clocks: decision.clocks,
+              turn: decision.turn,
+              ...(offer ? clearDrawOffer : {}),
+              version,
+            },
+          });
+      return {
+        status: 'accepted',
+        move,
+        match: updated,
+        replayed: false,
+        ...(offer ? { expiredOffer: { ...offer, status: 'EXPIRED', version } } : {}),
+      };
     });
   }
 }

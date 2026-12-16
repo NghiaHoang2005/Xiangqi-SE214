@@ -25,6 +25,8 @@ export const ServerEvent = {
   AIThinking: 'AIThinking',
   AIError: 'AIError',
   GameEnded: 'GameEnded',
+  /** UC-09: an offer opened or closed; same name as the client event (SRS 9.3, two-way). */
+  DrawOffer: 'DrawOffer',
   ConnectionState: 'ConnectionState',
   MatchFound: 'MatchFound',
   RatingUpdated: 'RatingUpdated',
@@ -41,13 +43,37 @@ export interface ClientEventContracts {
   CreateRoom: { request: import('./room').CreateRoomRequest; ack: import('./room').RoomView };
   JoinRoom: { request: import('./room').JoinRoomRequest; ack: import('./room').RoomView };
   CloseRoom: { request: import('./room').CloseRoomRequest; ack: import('./room').RoomView };
+  JoinRankedQueue: {
+    request: import('./ranked').JoinRankedQueueRequest;
+    ack: import('./ranked').RankedTicketView;
+  };
+  CancelRankedQueue: {
+    request: import('./ranked').CancelRankedQueueRequest;
+    ack: import('./ranked').CancelRankedQueueResult;
+  };
+  CreateAIMatch: {
+    request: import('./match').CreateAIMatchRequest;
+    ack: import('./match').CreateAIMatchResult;
+  };
   JoinMatch: {
     request: import('./match').JoinMatchRequest;
-    ack: import('./match').MatchSnapshot;
+    ack: import('./match').JoinMatchResult;
   };
   SubmitMove: {
     request: import('./match').SubmitMoveRequest;
     ack: import('./match').MoveAcceptedPayload;
+  };
+  DrawOffer: {
+    request: import('./match').DrawOfferRequest;
+    ack: import('./match').DrawOfferPayload;
+  };
+  DrawResponse: {
+    request: import('./match').DrawResponseRequest;
+    ack: import('./match').DrawOfferPayload;
+  };
+  Resign: {
+    request: import('./match').ResignRequest;
+    ack: import('./match').GameEndedPayload;
   };
 }
 
@@ -56,7 +82,13 @@ export interface ServerEventPayloads {
   RoomUpdated: import('./room').RoomUpdatedPayload;
   MatchStarted: import('./room').MatchStartedPayload;
   MoveAccepted: import('./match').MoveAcceptedPayload;
+  AIThinking: import('./match').AIThinkingPayload;
+  AIError: import('./match').AIErrorPayload;
   GameEnded: import('./match').GameEndedPayload;
+  DrawOffer: import('./match').DrawOfferPayload;
+  ConnectionState: import('./match').ConnectionStatePayload;
+  RatingUpdated: import('./match').RatingUpdatedPayload;
+  MatchFound: import('./ranked').MatchFoundPayload;
 }
 
 /** Socket.IO acknowledgement returned by every client → server event handler. */

@@ -1,8 +1,9 @@
 import { ErrorCode, type RoomView } from '@xiangqi/shared';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Button, useOptionalToast } from '../components/ui';
-import { failureFor, joinFailure, type JoinFailure } from '../room/join';
+import { ErrorNotice, useOptionalToast } from '../components/ui';
+import { joinFailure, type JoinFailure } from '../room/join';
+import { ERROR_VIEWS, type ErrorAction } from '../lib/errorMessages';
 import { paths } from '../routes';
 import { getServices } from '../services';
 import { withSession } from '../session/bootstrap';
@@ -62,7 +63,7 @@ export function RoomPage() {
     const offUpdated = rooms.onRoomUpdated(roomId, (room) => {
       if (room.status === 'CLOSED' || room.status === 'EXPIRED') {
         if (closingSelfRef.current) return;
-        setState({ room: null, failure: failureFor(ErrorCode.ROOM_EXPIRED) });
+        setState({ room: null, failure: ERROR_VIEWS[ErrorCode.ROOM_EXPIRED] });
       } else {
         setState((s) => (s.failure ? s : { room, failure: null }));
       }
@@ -97,17 +98,16 @@ export function RoomPage() {
     }
   }
 
+  function handleFailureAction(action: ErrorAction) {
+    if (action === 'retry') retry();
+    else navigate(action === 'newRoom' ? paths.createRoom : paths.home);
+  }
+
   if (state.failure) {
     return (
       <section className="page room-join">
         <h1>Không vào được phòng</h1>
-        <p role="alert">{state.failure.message}</p>
-        <div className="room-join-actions">
-          {state.failure.retryable && <Button onClick={retry}>Thử lại</Button>}
-          <Button variant="secondary" onClick={() => navigate(paths.home)}>
-            Về trang chủ
-          </Button>
-        </div>
+        <ErrorNotice error={state.failure} onAction={handleFailureAction} />
       </section>
     );
   }

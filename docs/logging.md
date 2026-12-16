@@ -40,8 +40,8 @@ header. Background jobs have no invented request ID.
 MatchService attaches a match ID only after loading the match and authorizing the
 caller. Validation failures, missing matches, unauthorized access and DB failures
 before that check omit matchId. Direct client match IDs, room IDs and error details
-are never used as correlation sources. HTTP currently has no match endpoint;
-its error filter can use verified context if a service supplies it in the future.
+are never used as correlation sources. The HTTP error filter uses verified context
+only when a service supplies it.
 
 The HTTP filter and Socket runHandler own request error logging. toApiError remains
 a pure response mapper and does not log. Services propagate request failures rather

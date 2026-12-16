@@ -1,5 +1,6 @@
 import type { ConnectionState, Side } from '@xiangqi/shared';
 import { Badge } from '../ui';
+import hourglassIcon from './hourglass.svg';
 
 export interface CapturedPiece {
   label: string;
@@ -12,9 +13,13 @@ export interface PlayerPanelProps {
   side: Side;
   isSelf?: boolean;
   isCurrentTurn: boolean;
+  /** Replaces "Lượt của bạn" / "Lượt đối thủ", e.g. "Máy đang nghĩ…" in PVE (UC-07). */
+  turnLabel?: string;
   connectionState?: ConnectionState;
   clockText: string;
   isLowTime?: boolean;
+  /** This side is to move and in check: shown as text, not colour only (NFR-16). */
+  inCheck?: boolean;
   capturedPieces?: CapturedPiece[];
   statsText?: string;
 }
@@ -40,15 +45,18 @@ export function PlayerPanel({
   side,
   isSelf = false,
   isCurrentTurn,
+  turnLabel,
   connectionState = 'CONNECTED',
   clockText,
   isLowTime = false,
+  inCheck = false,
   capturedPieces = [],
   statsText,
 }: PlayerPanelProps) {
   const sideMeta = SIDE_META[side];
   const roleLabel = isSelf ? sideMeta.label : 'Đối thủ';
   const showConnectionBadge = connectionState !== 'CONNECTED';
+  const turnText = turnLabel ?? (isSelf ? 'Lượt của bạn' : 'Lượt đối thủ');
 
   return (
     <section
@@ -75,7 +83,13 @@ export function PlayerPanel({
                 icon="●"
                 className="player-turn-badge player-turn-desktop"
               >
-                {isSelf ? 'Lượt của bạn' : 'Lượt đối thủ'}
+                {turnText}
+              </Badge>
+            )}
+
+            {inCheck && (
+              <Badge variant="danger" icon="!" className="player-check-badge">
+                Chiếu!
               </Badge>
             )}
 
@@ -100,7 +114,7 @@ export function PlayerPanel({
                 icon="●"
                 className="player-turn-badge player-turn-mobile"
               >
-                {isSelf ? 'Lượt của bạn' : 'Lượt đối thủ'}
+                {turnText}
               </Badge>
             )}
             {capturedPieces.length > 0 && (
@@ -141,9 +155,23 @@ export function PlayerPanel({
         className={`player-clock ${isCurrentTurn ? 'is-running' : ''} ${isLowTime ? 'is-low' : ''}`}
         aria-label={`Đồng hồ ${name}: ${clockText}`}
       >
-        <span className="player-clock-icon" aria-hidden="true">
-          {isCurrentTurn ? '●' : '◷'}
-        </span>
+        {isCurrentTurn ? (
+          <span className="player-clock-dot" aria-hidden="true" />
+        ) : (
+          <>
+            {/* Desktop uses the hourglass, mobile the round clock glyph (Figma 04. Match). */}
+            <img
+              className="player-clock-hourglass"
+              src={hourglassIcon}
+              alt=""
+              width={12}
+              height={15}
+            />
+            <span className="player-clock-icon" aria-hidden="true">
+              ◷
+            </span>
+          </>
+        )}
         <span className="player-clock-time">{clockText}</span>
       </div>
     </section>

@@ -17,10 +17,12 @@ import {
   createMemoryBus,
   createMemoryStorage,
   createMockServices,
+  MOCK_AI_UNAVAILABLE_KEY,
   MOCK_ERROR_CODES,
   MOCK_REJECT_NEXT_MOVE_KEY,
   type MockEvent,
 } from '.';
+import { MOCK_MATCHES_KEY, type StoredMatch } from './match';
 import { MOCK_SESSION_IDLE_MS } from './session';
 
 const CLOCK: TimeControl = { initialMinutes: 10, incrementSeconds: 5 };
@@ -278,6 +280,32 @@ describe('mock match', () => {
     expect((await black.match.joinMatch(matchId)).clocks.blackMs).toBe(599_000);
   });
 
+  it('returns the moves after afterPly as catch-up history (US-29)', async () => {
+    const { red, black, matchId } = await startedMatch();
+    const first = await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    });
+    const second = await black.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 1,
+      from: BLACK_PAWN,
+      to: ahead(BLACK_PAWN, -1),
+    });
+
+    expect((await red.match.joinMatch(matchId)).history).toEqual([first, second]);
+    const resumed = await red.match.joinMatch(matchId, 1);
+    expect(resumed).toMatchObject({ ply: 2, version: 2, fen: second.fen });
+    expect(resumed.history).toEqual([second]);
+    expect((await red.match.joinMatch(matchId, 2)).history).toEqual([]);
+    expect(await errorCode(red.match.joinMatch(matchId, 3))).toBe('VALIDATION_FAILED');
+    expect(await errorCode(red.match.joinMatch(matchId, -1))).toBe('VALIDATION_FAILED');
+  });
+
   it('answers a resent moveId with the first Ack and broadcasts nothing (UC-06 E3)', async () => {
     const { red, matchId } = await startedMatch();
     const move = {
@@ -368,5 +396,165 @@ describe('mock match', () => {
         clocks: { redMs: 0, blackMs: 600_000 },
       }),
     ]);
+  });
+
+  it('opens one draw offer, refuses a second and lets only the opponent answer (UC-09, E1)', async () => {
+    const { red, black, matchId } = await startedMatch();
+    const seen: string[] = [];
+    black.match.onDrawOffer(matchId, (o) => seen.push(`${o.offeredBy} ${o.status}`));
+
+    const offer = await red.match.offerDraw(matchId, 0);
+    expect(offer).toMatchObject({ matchId, offeredBy: 'RED', status: 'OPEN', version: 0 });
+    expect(seen).toEqual(['RED OPEN']);
+    expect((await red.match.joinMatch(matchId)).drawOffer).toEqual(offer);
+
+    expect(await errorCode(black.match.offerDraw(matchId, 0))).toBe('DRAW_OFFER_PENDING');
+    expect(await errorCode(red.match.answerDraw(matchId, offer.offerId, 'ACCEPT'))).toBe(
+      'ACCESS_DENIED',
+    );
+
+    const declined = await black.match.answerDraw(matchId, offer.offerId, 'DECLINE');
+    expect(declined.status).toBe('DECLINED');
+    expect(seen).toEqual(['RED OPEN', 'RED DECLINED']);
+    expect((await red.match.joinMatch(matchId)).status).toBe('IN_PROGRESS');
+  });
+
+  it('ends the match as a draw when the opponent accepts (BR-15)', async () => {
+    const { red, black, matchId } = await startedMatch();
+    const ended: GameEndedPayload[] = [];
+    red.match.onGameEnded(matchId, (e) => ended.push(e));
+    const offer = await red.match.offerDraw(matchId, 0);
+
+    expect((await black.match.answerDraw(matchId, offer.offerId, 'ACCEPT')).status).toBe(
+      'ACCEPTED',
+    );
+    expect(ended).toEqual([
+      expect.objectContaining({ winner: null, endReason: 'DRAW_AGREEMENT', version: 1 }),
+    ]);
+    expect(await errorCode(red.match.offerDraw(matchId, 1))).toBe('GAME_FINISHED');
+  });
+
+  it('voids an open offer when a move is committed (FR-17, A2)', async () => {
+    const { red, black, matchId } = await startedMatch();
+    const seen: string[] = [];
+    red.match.onDrawOffer(matchId, (o) => seen.push(o.status));
+    const offer = await black.match.offerDraw(matchId, 0);
+
+    await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    });
+    expect(seen).toEqual(['OPEN', 'EXPIRED']);
+    expect((await red.match.joinMatch(matchId)).drawOffer).toBeNull();
+    expect(await errorCode(red.match.answerDraw(matchId, offer.offerId, 'ACCEPT'))).toBe(
+      'NOT_FOUND',
+    );
+  });
+
+  it('ends the match on Resign once and repeats the same result (UC-10, E2, E3)', async () => {
+    const { world, red, black, matchId } = await startedMatch();
+    const ended: GameEndedPayload[] = [];
+    black.match.onGameEnded(matchId, (e) => ended.push(e));
+    world.advance(5_000);
+
+    const result = await red.match.resign({ matchId, version: 0 });
+    expect(result).toMatchObject({
+      matchId,
+      version: 1,
+      winner: 'BLACK',
+      endReason: 'RESIGN',
+      clocks: { redMs: 595_000, blackMs: 600_000 },
+    });
+    expect(ended).toEqual([result]);
+
+    // E3: a repeated Resign gets the same result and no second event.
+    expect(await red.match.resign({ matchId, version: 0 })).toEqual(result);
+    expect(ended).toHaveLength(1);
+    // E2: the winner cannot resign a finished match.
+    expect(await errorCode(black.match.resign({ matchId, version: 1 }))).toBe('GAME_FINISHED');
+  });
+
+  it('answers STALE_STATE to a Resign or DrawOffer sent for an older version', async () => {
+    const { red, black, matchId } = await startedMatch();
+    await red.match.submitMove({
+      matchId,
+      moveId: crypto.randomUUID(),
+      version: 0,
+      from: RED_PAWN,
+      to: ahead(RED_PAWN, 1),
+    });
+
+    expect(await errorCode(black.match.resign({ matchId, version: 0 }))).toBe('STALE_STATE');
+    expect(await errorCode(black.match.offerDraw(matchId, 0))).toBe('STALE_STATE');
+    // Nothing was committed: the same calls on the current version go through.
+    expect((await black.match.offerDraw(matchId, 1)).status).toBe('OPEN');
+    expect((await black.match.resign({ matchId, version: 1 })).endReason).toBe('RESIGN');
+  });
+
+  it('lets a fallen flag win over a late Resign (BR-18)', async () => {
+    const { world, red, matchId } = await startedMatch();
+    world.advance(600_000);
+    expect(await errorCode(red.match.resign({ matchId, version: 0 }))).toBe('GAME_FINISHED');
+    expect((await red.match.joinMatch(matchId)).result).toEqual({
+      winner: 'BLACK',
+      endReason: 'TIMEOUT',
+    });
+  });
+
+  it('creates a PVE match with AI opening move when human chooses BLACK and avoids orphans on E2 (US-33)', async () => {
+    const world = createWorld();
+    const human = world.tab();
+    const guestSession = await human.session.bootstrap();
+
+    const redSnapshot = await human.match.createAIMatch({
+      timeControl: { initialMinutes: 10, incrementSeconds: 5 },
+      preferredSide: 'RED',
+      difficulty: 'EASY',
+    });
+    expect(redSnapshot.mode).toBe('PVE');
+    expect(redSnapshot.turn).toBe('RED');
+    expect(redSnapshot.ply).toBe(0);
+
+    const blackSnapshot = await human.match.createAIMatch({
+      timeControl: { initialMinutes: 5, incrementSeconds: 0 },
+      preferredSide: 'BLACK',
+      difficulty: 'HARD',
+    });
+    expect(blackSnapshot.mode).toBe('PVE');
+    expect(blackSnapshot.turn).toBe('BLACK');
+    expect(blackSnapshot.ply).toBe(1);
+    expect(blackSnapshot.lastMove).not.toBeNull();
+
+    const stored = JSON.parse(world.shared.getItem(MOCK_MATCHES_KEY)!) as Record<
+      string,
+      StoredMatch
+    >;
+    expect(blackSnapshot.ai).toEqual({ side: 'RED', difficulty: 'HARD' });
+    expect(stored[blackSnapshot.matchId]).toMatchObject({
+      mode: 'PVE',
+      ai: { side: 'RED', difficulty: 'HARD' },
+      players: {
+        RED: { nickname: 'Máy (Khó)' },
+        BLACK: { guestId: guestSession.guestId },
+      },
+    });
+    expect(Object.values(stored[blackSnapshot.matchId]!.moves)).toMatchObject([
+      { ply: 1, actorType: 'AI', side: 'RED' },
+    ]);
+
+    world.shared.setItem(MOCK_AI_UNAVAILABLE_KEY, '1');
+    expect(
+      await errorCode(
+        human.match.createAIMatch({
+          timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+          preferredSide: 'RED',
+          difficulty: 'MEDIUM',
+        }),
+      ),
+    ).toBe('AI_UNAVAILABLE');
+    expect(Object.keys(JSON.parse(world.shared.getItem(MOCK_MATCHES_KEY)!))).toHaveLength(2);
   });
 });

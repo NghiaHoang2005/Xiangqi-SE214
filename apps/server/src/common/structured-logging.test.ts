@@ -228,6 +228,38 @@ describe('Socket request boundaries', () => {
     expect(ack).toMatchObject({ ok: false, error: { code: 'ROOM_FULL', message: 'Room is full' } });
   });
 
+  it.each(['offerDraw', 'resign'] as const)(
+    'correlates %s failures only after authorization',
+    async (action) => {
+      const repository = {
+        withLockedMatch: vi.fn(async (_id, work) =>
+          work(
+            {},
+            {
+              matchId: MATCH,
+              redGuestId: 'authorized',
+              status: 'FINISHED',
+            },
+          ),
+        ),
+      };
+      const service = new MatchService(
+        repository as unknown as MatchRepository,
+        {} as ClockService,
+      );
+      await runHandler(undefined, () =>
+        service[action]('authorized', { matchId: MATCH, version: 0 }),
+      );
+      expect(records()[0]).toMatchObject({ matchId: MATCH, reasonCode: 'GAME_FINISHED' });
+      lines = [];
+      await runHandler(undefined, () =>
+        service[action]('unauthorized', { matchId: MATCH, version: 0 }),
+      );
+      expect(records()[0]).toHaveProperty('reasonCode', 'ACCESS_DENIED');
+      expect(records()[0]).not.toHaveProperty('matchId');
+    },
+  );
+
   it('attaches match context only after service authorization', async () => {
     const repository = {
       withLockedMatch: vi.fn(async (_id, work) =>

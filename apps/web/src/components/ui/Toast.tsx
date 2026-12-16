@@ -34,9 +34,16 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+/**
+ * Bottom-right corner dock: toasts and pinned cards (e.g. the match connection cards) share one
+ * fixed flex column, so they stack instead of overlapping. Null outside <ToastProvider>.
+ */
+const CornerDockContext = createContext<HTMLElement | null>(null);
+
 /** Wrap your app in this provider (or add <ToastRegion /> anywhere below it). */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [pinnedSlot, setPinnedSlot] = useState<HTMLDivElement | null>(null);
 
   const dismiss = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -60,8 +67,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   return (
     <ToastContext.Provider value={{ show, dismiss }}>
-      {children}
-      <ToastRegion toasts={toasts} onDismiss={dismiss} />
+      <CornerDockContext.Provider value={pinnedSlot}>{children}</CornerDockContext.Provider>
+      <div className="corner-dock">
+        <ToastRegion toasts={toasts} onDismiss={dismiss} />
+        {/* Persistent cards render here (via a portal), below the transient toasts. */}
+        <div className="corner-dock-pinned" ref={setPinnedSlot} />
+      </div>
     </ToastContext.Provider>
   );
 }
@@ -75,6 +86,11 @@ export function useToast(): ToastContextValue {
 /** Variant of useToast that returns null when rendered outside <ToastProvider>. */
 export function useOptionalToast(): ToastContextValue | null {
   return useContext(ToastContext);
+}
+
+/** Slot for persistent cards in the bottom-right dock, below the toasts. Null outside the provider. */
+export function useCornerDock(): HTMLElement | null {
+  return useContext(CornerDockContext);
 }
 
 /* ── Icons — text, not colour alone (NFR-16) ── */

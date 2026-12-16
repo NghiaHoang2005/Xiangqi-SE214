@@ -41,7 +41,7 @@ describe('production gateway structured logging over Socket.IO', () => {
           },
         },
         { provide: RoomService, useValue: {} },
-        { provide: MatchService, useValue: { timeoutEvents: new EventEmitter() } },
+        { provide: MatchService, useValue: { endEvents: new EventEmitter() } },
         { provide: ClockScheduler, useValue: { start() {}, async onModuleDestroy() {} } },
       ],
     }).compile();

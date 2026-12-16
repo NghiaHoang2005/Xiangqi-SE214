@@ -36,6 +36,16 @@ describe('Dialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('ignores Esc and backdrop and hides ✕ when not dismissible', () => {
+    const onClose = vi.fn();
+    renderDialog({ onClose, dismissible: false });
+    const backdrop = document.querySelector('.dialog-backdrop')!;
+    fireEvent.keyDown(backdrop, { key: 'Escape' });
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Đóng hộp thoại' })).toBeNull();
+  });
+
   it('calls onClose when backdrop is clicked', () => {
     const onClose = vi.fn();
     renderDialog({ onClose });

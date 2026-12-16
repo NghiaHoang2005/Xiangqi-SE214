@@ -21,6 +21,7 @@ export function setVerifiedMatchId(matchId: string): void {
 const messages = {
   REQUEST_FAILED: 'Request failed',
   DELIVERY_FAILED: 'Event delivery failed',
+  DISCONNECT_CHECK_FAILED: 'Disconnect forfeit check failed',
   CLOCK_CHECK_FAILED: 'Clock timeout check failed',
   CLOCK_SWEEP_FAILED: 'Clock timeout sweep failed',
   CLOCK_ROW_INVALID: 'Clock timeout pre-filter skipped',

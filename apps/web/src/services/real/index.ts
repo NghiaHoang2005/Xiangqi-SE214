@@ -11,7 +11,14 @@ import {
 import { apiRequest } from '../../lib/api';
 import { ApiRequestError } from '../../lib/errors';
 import { connectSocket, emitWithAck, getSocket } from '../../lib/socket';
-import type { GuestSession, MatchService, RoomService, Services, SessionService } from '../types';
+import type {
+  GuestSession,
+  MatchService,
+  RankedService,
+  RoomService,
+  Services,
+  SessionService,
+} from '../types';
 
 type ContractEvent = keyof ClientEventContracts;
 
@@ -80,14 +87,42 @@ const room: RoomService = {
 };
 
 const match: MatchService = {
-  joinMatch: (matchId) => request(ClientEvent.JoinMatch, { matchId }),
+  createAIMatch: (input) => request(ClientEvent.CreateAIMatch, input),
+  joinMatch: (matchId, afterPly) =>
+    request(ClientEvent.JoinMatch, afterPly === undefined ? { matchId } : { matchId, afterPly }),
   submitMove: (input) => request(ClientEvent.SubmitMove, input),
+  offerDraw: (matchId, version) => request(ClientEvent.DrawOffer, { matchId, version }),
+  answerDraw: (matchId, offerId, action) =>
+    request(ClientEvent.DrawResponse, { matchId, offerId, action }),
+  onDrawOffer: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.DrawOffer, matchId, listener),
+  resign: (input) => request(ClientEvent.Resign, input),
   onMoveAccepted: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.MoveAccepted, matchId, listener),
   onGameEnded: (matchId, listener) =>
     onScopedEvent('matchId', ServerEvent.GameEnded, matchId, listener),
+  onConnectionState: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.ConnectionState, matchId, listener),
+  onAIThinking: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.AIThinking, matchId, listener),
+  onAIError: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.AIError, matchId, listener),
+  onRatingUpdated: (matchId, listener) =>
+    onScopedEvent('matchId', ServerEvent.RatingUpdated, matchId, listener),
+};
+
+const ranked: RankedService = {
+  joinQueue: () => request(ClientEvent.JoinRankedQueue, {}),
+  cancelQueue: (ticketId) => request(ClientEvent.CancelRankedQueue, ticketId ? { ticketId } : {}),
+  onMatchFound: (listener) => {
+    const socket = getSocket();
+    socket.on(ServerEvent.MatchFound, listener);
+    return () => {
+      socket.off(ServerEvent.MatchFound, listener);
+    };
+  },
 };
 
 export function createRealServices(): Services {
-  return { kind: 'real', session, room, match, connect: connectSocket };
+  return { kind: 'real', session, room, match, ranked, connect: connectSocket };
 }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useConnectionStore } from '../stores/connection';
 import { connectSocket, emitWithAck, getSocket, resetSocketForTests } from './socket';
 
@@ -40,5 +40,25 @@ describe('socket client', () => {
       1,
     );
     expect(useConnectionStore.getState().status).toBe('reconnecting');
+  });
+
+  it('restarts a socket that is still retrying, without reporting a final disconnect', async () => {
+    const socket = getSocket();
+    void connectSocket(10);
+    const disconnect = vi.spyOn(socket, 'disconnect').mockImplementation(() => {
+      socket
+        .listeners('disconnect')
+        .forEach((listener) => listener.call(socket, 'io client disconnect'));
+      return socket;
+    });
+    const statuses: string[] = [];
+    const unsubscribe = useConnectionStore.subscribe((state) => statuses.push(state.status));
+
+    const retried = connectSocket(10);
+
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(statuses).toEqual(['connecting']);
+    unsubscribe();
+    await retried;
   });
 });

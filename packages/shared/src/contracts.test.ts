@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { TIME_CONTROL_PRESETS } from './constants';
-import { ClientEvent, ServerEvent } from './events';
+import { ClientEvent, ServerEvent, type ClientEventContracts } from './events';
 import { isValidNickname, normalizeNickname, NICKNAME_MAX_LENGTH } from './guest-session';
 import {
   isTimeControlPreset,
@@ -9,7 +9,19 @@ import {
   JOIN_CODE_LENGTH,
   normalizeJoinCode,
 } from './room';
-import { isMoveRejection, MOVE_REJECTION_CODES, type MatchSnapshot } from './match';
+import {
+  isMoveRejection,
+  MOVE_REJECTION_CODES,
+  type MatchSnapshot,
+  type JoinMatchResult,
+} from './match';
+
+it('exposes catch-up history through the JoinMatch event contract', () => {
+  expectTypeOf<ClientEventContracts['JoinMatch']['ack']>().toEqualTypeOf<JoinMatchResult>();
+  expectTypeOf<ClientEventContracts['JoinMatch']['ack']['history']>().toEqualTypeOf<
+    JoinMatchResult['history']
+  >();
+});
 
 describe('nickname', () => {
   it('trims, collapses whitespace and treats empty as no nickname', () => {
