@@ -73,7 +73,7 @@ The client sends `normalizeJoinCode(input)`.
   lookup/join. Requests during the block do not extend it. At the exact deadline a fresh quota
   is available.
 - Rejections use the existing Ack: `{ ok: false, requestId, error: { code: 'RATE_LIMITED',
-  message, requestId, details: { retryAfterMs } } }`. `retryAfterMs` is the remaining block
+message, requestId, details: { retryAfterMs } } }`. `retryAfterMs` is the remaining block
   duration computed at rejection using the server clock, not a client timestamp or a promise
   of admission after the wait. No room existence, IP or token is included.
 - Direct mode (default): `TRUSTED_PROXY_CIDRS` is empty. Only Socket.IO's transport
