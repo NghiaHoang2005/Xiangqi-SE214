@@ -69,6 +69,8 @@ export class GameGateway
   private readonly presenceOperations = new Map<string, Promise<unknown>>();
   private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
+  private aiClosed = false;
+  private readonly aiStarts = new Set<NodeJS.Immediate>();
   private readonly publishEnded = (payload: GameEndedPayload): void => {
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
@@ -134,6 +136,10 @@ export class GameGateway
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.aiClosed = true;
+    for (const handle of this.aiStarts) clearImmediate(handle);
+    this.aiStarts.clear();
+    await this.matches.onModuleDestroy();
     await this.clockScheduler.onModuleDestroy();
     await Promise.allSettled(this.presenceOperations.values());
     await Promise.allSettled(this.matchOperations.values());
@@ -275,6 +281,13 @@ export class GameGateway
           // Live ConnectionState events missed while offline are not replayed, so the
           // rejoining socket gets the opponent's current state; it arrives before the Ack.
           if (opponentConnection) client.emit(ServerEvent.ConnectionState, opponentConnection);
+          if (
+            snapshot.status === 'IN_PROGRESS' &&
+            snapshot.ai &&
+            snapshot.turn === snapshot.ai.side &&
+            !snapshot.ai.stopped
+          )
+            this.queueAITurn(snapshot.matchId, snapshot.version);
           return snapshot;
         });
       });
@@ -326,6 +339,7 @@ export class GameGateway
             );
           }
         }
+        if (result.aiTurn) this.queueAITurn(result.aiTurn.matchId, result.aiTurn.version);
         return result.payload;
       });
     });
@@ -379,6 +393,24 @@ export class GameGateway
     } catch {
       this.logger.warn(`DrawOffer delivery failed matchId=${offer.matchId}`);
     }
+  }
+
+  private queueAITurn(matchId: string, version: number): void {
+    if (this.aiClosed) return;
+    // Nest sends the human/join Ack before this callback. Never await a recursive queue entry.
+    const handle = setImmediate(() => {
+      this.aiStarts.delete(handle);
+      if (this.aiClosed) return;
+      void this.matches.startAITurn(
+        matchId,
+        version,
+        (work) => this.inMatchOrder(matchId, work),
+        (event, payload) => {
+          this.server.to(`match:${matchId}`).emit(event, payload);
+        },
+      );
+    });
+    this.aiStarts.add(handle);
   }
 
   /** Trusted backend entry point for end triggers. */

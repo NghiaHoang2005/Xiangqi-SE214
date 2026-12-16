@@ -11,12 +11,14 @@ import { GameGateway } from './game.gateway';
 function fixture() {
   const submitMove = vi.fn();
   const getSnapshot = vi.fn();
+  const startAITurn = vi.fn().mockResolvedValue(undefined);
   const requireGuest = vi.fn().mockResolvedValue({ guestId: 'guest' });
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
     {} as RoomService,
     {
       submitMove,
+      startAITurn,
       resumeMatch: async (...args: unknown[]) => ({
         snapshot: await getSnapshot(...args),
         roomId: null,
@@ -33,11 +35,47 @@ function fixture() {
     handshake: { headers: { cookie: 'xq_rt=token' } },
     join,
   } as unknown as Socket;
-  return { gateway, submitMove, getSnapshot, requireGuest, emit, to, client, join };
+  return { gateway, submitMove, startAITurn, getSnapshot, requireGuest, emit, to, client, join };
 }
 const request = (matchId = 'match-a', version = 0) => ({ matchId, version }) as SubmitMoveRequest;
 
 describe('MoveAccepted publication', () => {
+  it('acknowledges the human before scheduling AI outside the publication queue', async () => {
+    const f = fixture();
+    f.submitMove.mockResolvedValue({
+      payload: { matchId: 'match-a', version: 1 },
+      replayed: false,
+      aiTurn: { matchId: 'match-a', version: 1 },
+    });
+    f.startAITurn.mockImplementation(async (_id, _version, ordered, publish) => {
+      await ordered(async () => publish('AIThinking', { matchId: 'match-a', version: 1 }));
+    });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.startAITurn).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    await vi.waitFor(() =>
+      expect(f.emit.mock.calls.map(([event]) => event)).toEqual(['MoveAccepted', 'AIThinking']),
+    );
+    f.submitMove.mockResolvedValue({ payload: { matchId: 'match-a', version: 1 }, replayed: true });
+    await f.gateway.submitMove(f.client, request());
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.startAITurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules recovery only from an eligible JoinMatch snapshot', async () => {
+    const f = fixture();
+    f.getSnapshot.mockResolvedValue({
+      matchId: 'match-a',
+      version: 1,
+      status: 'IN_PROGRESS',
+      turn: 'BLACK',
+      ai: { side: 'BLACK' },
+    });
+    await f.gateway.joinMatch(f.client, { matchId: 'match-a' });
+    expect(f.startAITurn).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(f.startAITurn).toHaveBeenCalledTimes(1);
+  });
   it('keeps ACCESS_DENIED for invalid cookie authentication so the web can renew the session', async () => {
     const f = fixture();
     f.requireGuest.mockRejectedValue(new DomainException(ErrorCode.ACCESS_DENIED));
