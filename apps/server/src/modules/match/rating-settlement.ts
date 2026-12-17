@@ -1,5 +1,21 @@
 import type { Match, Prisma, RatingSettlement, Side } from '@prisma/client';
 import { calculateEloSettlement, type RatingUpdatedPayload } from '@xiangqi/shared';
+import { StructuredLogger } from '../../common/structured-logger';
+
+const logger = new StructuredLogger('RatingSettlement');
+
+/**
+ * Settlement runs inside the transaction that ends the match, so throwing here would roll
+ * the ending back and leave the match IN_PROGRESS forever. An unrateable match (an account
+ * was deleted and its id set to NULL) still ends; only the Elo update is skipped.
+ */
+function skipSettlement(matchId: string): undefined {
+  logger.warn('RATING_SETTLEMENT_SKIPPED', {
+    matchId,
+    reasonCode: 'RATING_SETTLEMENT_SKIPPED',
+  });
+  return undefined;
+}
 
 export function ratingPayload(row: RatingSettlement): RatingUpdatedPayload {
   return {
@@ -32,7 +48,7 @@ export async function settleRankedMatch(
   if (match.mode !== 'PVP_RANKED') return undefined;
   const { matchId, redAccountId, blackAccountId } = match;
   if (!redAccountId || !blackAccountId || redAccountId === blackAccountId) {
-    throw new Error('Ranked match requires two distinct accounts');
+    return skipSettlement(matchId);
   }
   const existing = await tx.ratingSettlement.findUnique({ where: { matchId } });
   if (existing) return undefined;
@@ -45,7 +61,7 @@ export async function settleRankedMatch(
   `;
   const red = accounts.find((account) => account.accountId === redAccountId);
   const black = accounts.find((account) => account.accountId === blackAccountId);
-  if (!red || !black) throw new Error('Ranked match account is missing');
+  if (!red || !black) return skipSettlement(matchId);
   const changes = calculateEloSettlement(red.elo, black.elo, winner);
   const settlement = await tx.ratingSettlement.create({
     data: {

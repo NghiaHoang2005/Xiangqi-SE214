@@ -33,6 +33,7 @@ const messages = {
   SERVER_STARTED: 'Server listening',
   STARTUP_FAILED: 'Server startup failed',
   FRAMEWORK_EVENT: 'Framework event',
+  RATING_SETTLEMENT_SKIPPED: 'Ranked match ended without a rating settlement',
 } as const;
 type Event = keyof typeof messages;
 const contexts = new Set([
@@ -41,6 +42,7 @@ const contexts = new Set([
   'GameGateway',
   'MatchService',
   'ClockScheduler',
+  'RatingSettlement',
   'Bootstrap',
   'Nest',
 ]);
