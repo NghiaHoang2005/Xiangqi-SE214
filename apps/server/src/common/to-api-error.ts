@@ -1,8 +1,6 @@
-import { HttpException, HttpStatus, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus } from '@nestjs/common';
 import { ErrorCode, type ApiError } from '@xiangqi/shared';
 import { DomainException } from './domain.exception';
-
-const logger = new Logger('Errors');
 
 /** Maps any thrown value to an HTTP status and an ApiError; never leaks internal details. */
 export function toApiError(err: unknown, requestId: string): { status: number; body: ApiError } {
@@ -23,10 +21,6 @@ export function toApiError(err: unknown, requestId: string): { status: number; b
             : ErrorCode.INTERNAL_ERROR;
     return { status, body: { code, message: err.message, requestId } };
   }
-  logger.error(
-    `requestId=${requestId} unhandled error`,
-    err instanceof Error ? err.stack : String(err),
-  );
   return {
     status: HttpStatus.INTERNAL_SERVER_ERROR,
     body: { code: ErrorCode.INTERNAL_ERROR, message: 'Internal error', requestId },

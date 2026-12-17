@@ -1,5 +1,6 @@
 import { Injectable, NestMiddleware } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
+import { logContext } from './structured-logger';
 import { REQUEST_ID_HEADER, resolveRequestId } from './request-id';
 
 declare module 'express' {
@@ -15,6 +16,6 @@ export class RequestIdMiddleware implements NestMiddleware {
     const requestId = resolveRequestId(req.header(REQUEST_ID_HEADER));
     req.requestId = requestId;
     res.setHeader(REQUEST_ID_HEADER, requestId);
-    next();
+    logContext.run({ requestId }, next);
   }
 }

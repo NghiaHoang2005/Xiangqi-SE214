@@ -1,4 +1,6 @@
-import { Logger, type OnModuleDestroy } from '@nestjs/common';
+import { resolveRequestId, REQUEST_ID_HEADER } from '../common/request-id';
+import { errorDiagnostic, logContext, StructuredLogger } from '../common/structured-logger';
+import { type OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -63,7 +65,7 @@ const ROOM_EXPIRY_CHECK_MS = 30_000;
 export class GameGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
 {
-  private readonly logger = new Logger(GameGateway.name);
+  private readonly logger = new StructuredLogger(GameGateway.name);
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
   private readonly presenceOperations = new Map<string, Promise<unknown>>();
@@ -73,9 +75,10 @@ export class GameGateway
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
     } catch {
-      this.logger.warn(
-        `GameEnded delivery failed matchId=${payload.matchId} version=${payload.version}`,
-      );
+      this.logger.warn('DELIVERY_FAILED', {
+        matchId: payload.matchId,
+        reasonCode: 'DELIVERY_FAILED',
+      });
     }
   };
 
@@ -100,7 +103,10 @@ export class GameGateway
       );
       results.forEach((result, i) => {
         if (result.status === 'rejected') {
-          this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
+          this.logger.warn('CLOCK_CHECK_FAILED', {
+            matchId: expired[i],
+            reasonCode: 'CLOCK_CHECK_FAILED',
+          });
         }
       });
       const disconnected = await this.matches.expiredDisconnectMatchIds();
@@ -111,19 +117,31 @@ export class GameGateway
       );
       forfeits.forEach((result, i) => {
         if (result.status === 'rejected') {
-          this.logger.warn(`Disconnect forfeit check failed matchId=${disconnected[i]}`);
+          this.logger.warn('DISCONNECT_CHECK_FAILED', {
+            matchId: disconnected[i],
+            reasonCode: 'DISCONNECT_CHECK_FAILED',
+          });
         }
       });
     });
     server.use((client, next) => {
       const token = readGuestSessionToken(client.handshake.headers.cookie);
-      void this.guestSessions.authenticate(token).then(
-        (session) => {
-          if (session) client.data.guestId = session.guestId;
-          next();
-        },
-        () => next(new Error('Guest session lookup failed')),
-      );
+      const requestId = resolveRequestId(client.handshake.headers[REQUEST_ID_HEADER]);
+      logContext.run({ requestId }, () => {
+        void this.guestSessions.authenticate(token).then(
+          (session) => {
+            if (session) client.data.guestId = session.guestId;
+            next();
+          },
+          (error: unknown) => {
+            this.logger.error('SESSION_LOOKUP_FAILED', {
+              reasonCode: 'SESSION_LOOKUP_FAILED',
+              diagnostic: errorDiagnostic(error),
+            });
+            next(new Error('Guest session lookup failed'));
+          },
+        );
+      });
     });
     this.expiryTimer = setInterval(() => {
       if (this.expiryRun) return;
@@ -143,7 +161,7 @@ export class GameGateway
   }
 
   handleConnection(client: Socket): void {
-    this.logger.log(`socket connected id=${client.id}`);
+    this.logger.log('SOCKET_CONNECTED');
     const guestId = client.data.guestId as string | undefined;
     if (guestId) {
       this.addGuestSocket(guestId, client);
@@ -161,7 +179,9 @@ export class GameGateway
               // Waiting rooms have no match, so they skip the per-match queue entirely.
               await (matchId ? this.inMatchOrder(matchId, update) : update());
             }
-          }).catch(() => this.logger.warn('Seat disconnect update failed'));
+          }).catch(() =>
+            this.logger.warn('ROOM_DISCONNECT_FAILED', { reasonCode: 'ROOM_DISCONNECT_FAILED' }),
+          );
         });
       });
     }
@@ -197,8 +217,8 @@ export class GameGateway
     }
   }
 
-  handleDisconnect(client: Socket): void {
-    this.logger.log(`socket disconnected id=${client.id}`);
+  handleDisconnect(): void {
+    this.logger.log('SOCKET_DISCONNECTED');
   }
 
   @SubscribeMessage(SystemEvent.Ping)
@@ -308,9 +328,10 @@ export class GameGateway
               .emit(ServerEvent.MoveAccepted, result.payload);
           } catch {
             // Persistence succeeded; a delivery failure must not turn the Ack into a rejection.
-            this.logger.warn(
-              `MoveAccepted delivery failed matchId=${result.payload.matchId} version=${result.payload.version}`,
-            );
+            this.logger.warn('DELIVERY_FAILED', {
+              matchId: result.payload.matchId,
+              reasonCode: 'DELIVERY_FAILED',
+            });
           }
         }
         if (result.expiredOffer) this.publishDrawOffer(result.expiredOffer);
@@ -321,9 +342,10 @@ export class GameGateway
               .to(`match:${result.ended.matchId}`)
               .emit(ServerEvent.GameEnded, result.ended);
           } catch {
-            this.logger.warn(
-              `GameEnded delivery failed matchId=${result.ended.matchId} version=${result.ended.version}`,
-            );
+            this.logger.warn('DELIVERY_FAILED', {
+              matchId: result.ended.matchId,
+              reasonCode: 'DELIVERY_FAILED',
+            });
           }
         }
         return result.payload;
@@ -377,7 +399,10 @@ export class GameGateway
     try {
       this.server.to(`match:${offer.matchId}`).emit(ServerEvent.DrawOffer, offer);
     } catch {
-      this.logger.warn(`DrawOffer delivery failed matchId=${offer.matchId}`);
+      this.logger.warn('DELIVERY_FAILED', {
+        matchId: offer.matchId,
+        reasonCode: 'DELIVERY_FAILED',
+      });
     }
   }
 
@@ -441,7 +466,7 @@ export class GameGateway
           if (started)
             this.server.to(socketRoomName(room.roomId)).emit(ServerEvent.MatchStarted, started);
         })
-        .catch(() => this.logger.warn(`Room event delivery failed roomId=${room.roomId}`));
+        .catch(() => this.logger.warn('DELIVERY_FAILED', { reasonCode: 'DELIVERY_FAILED' }));
     });
   }
 
@@ -473,7 +498,7 @@ export class GameGateway
       const expired = await this.rooms.expireWaitingRooms();
       await Promise.all(expired.map((room) => this.publishRoomUpdate(room)));
     } catch {
-      this.logger.warn('Waiting room expiry check failed');
+      this.logger.warn('ROOM_EXPIRY_FAILED', { reasonCode: 'ROOM_EXPIRY_FAILED' });
     }
   }
 }
