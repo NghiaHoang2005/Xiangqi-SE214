@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { StructuredLogger, setVerifiedMatchId } from '../../common/structured-logger';
+import { Injectable } from '@nestjs/common';
 import type { Match, Move, Prisma } from '@prisma/client';
 import {
   createInitialPosition,
@@ -74,7 +75,7 @@ function square(value: unknown, field: string): Square {
 @Injectable()
 export class MatchService {
   readonly endEvents = new EventEmitter();
-  private readonly logger = new Logger(MatchService.name);
+  private readonly logger = new StructuredLogger(MatchService.name);
 
   constructor(
     private readonly repository: MatchRepository,
@@ -193,7 +194,10 @@ export class MatchService {
     try {
       return this.clock.expired(match, now);
     } catch {
-      this.logger.warn(`Clock timeout pre-filter skipped matchId=${match.matchId}`);
+      this.logger.warn('CLOCK_ROW_INVALID', {
+        matchId: match.matchId,
+        reasonCode: 'CLOCK_ROW_INVALID',
+      });
       return false;
     }
   }
@@ -223,6 +227,7 @@ export class MatchService {
       const side =
         match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       if (match.status !== 'IN_PROGRESS') throw new DomainException(ErrorCode.GAME_FINISHED);
       if (match.mode === 'PVE') throw new DomainException(ErrorCode.VALIDATION_FAILED);
       const now = this.clock.now();
@@ -300,6 +305,7 @@ export class MatchService {
       const side =
         match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       const winner = side === 'RED' ? 'BLACK' : 'RED';
       if (match.status === 'FINISHED') {
         if (match.endReason === 'RESIGN' && match.winner === winner) {
@@ -380,6 +386,7 @@ export class MatchService {
       if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
+      setVerifiedMatchId(match.matchId);
       const now = this.clock.now();
       ended = await this.repository.timeoutLocked(tx, match, now);
       return this.buildSnapshot(tx, ended ?? match, now);
@@ -418,6 +425,7 @@ export class MatchService {
             })
           : null;
         if (match.roomId && seat?.guestId !== guestId) throw denied();
+        setVerifiedMatchId(match.matchId);
         // Validate the cursor before making any persistent change.
         if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
           invalid('afterPly');
@@ -592,6 +600,7 @@ export class MatchService {
         if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
+        setVerifiedMatchId(match.matchId);
       },
       async (tx, match, now) => {
         snapshot = await this.buildSnapshot(tx, match, now);

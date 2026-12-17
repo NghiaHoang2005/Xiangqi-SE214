@@ -1,9 +1,10 @@
-import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { StructuredLogger } from '../../common/structured-logger';
+import { Injectable, type OnModuleDestroy } from '@nestjs/common';
 
 /** A database sweep also recovers running matches after a process restart. */
 @Injectable()
 export class ClockScheduler implements OnModuleDestroy {
-  private readonly logger = new Logger(ClockScheduler.name);
+  private readonly logger = new StructuredLogger(ClockScheduler.name);
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopped = false;
@@ -15,7 +16,7 @@ export class ClockScheduler implements OnModuleDestroy {
       this.running = Promise.resolve()
         .then(sweep)
         .catch(() => {
-          this.logger.warn('Clock timeout sweep failed; retrying on the next sweep');
+          this.logger.warn('CLOCK_SWEEP_FAILED', { reasonCode: 'CLOCK_SWEEP_FAILED' });
         })
         .finally(() => {
           this.running = undefined;

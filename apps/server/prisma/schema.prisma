@@ -96,6 +96,15 @@ enum ActorType {
   @@map("actor_type")
 }
 
+enum RankedTicketStatus {
+  ACTIVE
+  MATCHED
+  CANCELLED
+  TIMED_OUT
+
+  @@map("ranked_ticket_status")
+}
+
 /// Temporary player identity (UC-01, FR-01). Only the SHA-256 of the 256-bit reconnect
 /// token is stored (NFR-08, NFR-10). Expires after 30 days of inactivity (CFG-07).
 model GuestSession {
@@ -194,6 +203,7 @@ model Match {
   blackAccount Account? @relation("MatchBlackAccount", fields: [blackAccountId], references: [accountId], onDelete: SetNull)
   moves      Move[]
   ratingSettlement RatingSettlement?
+  rankedTickets RankedQueueTicket[]
 
   @@index([redGuestId])
   @@index([blackGuestId])
@@ -256,6 +266,7 @@ model Account {
   moves          Move[]
   authTokens     AuthToken[]
   passwordResets PasswordReset[]
+  rankedTickets  RankedQueueTicket[]
 
   @@map("account")
 }
@@ -277,6 +288,24 @@ model RatingSettlement {
   @@index([redAccountId, settledAt])
   @@index([blackAccountId, settledAt])
   @@map("rating_settlement")
+}
+
+/// The SQL migration enforces one ACTIVE ticket per account via a partial unique index.
+model RankedQueueTicket {
+  ticketId  String             @id @default(uuid()) @map("ticket_id") @db.Uuid
+  accountId String             @map("account_id") @db.Uuid
+  matchId   String?            @map("match_id") @db.Uuid
+  elo       Int
+  status    RankedTicketStatus @default(ACTIVE)
+  queuedAt  DateTime           @default(now()) @map("queued_at") @db.Timestamptz(3)
+  expiresAt DateTime?          @map("expires_at") @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+  match   Match?  @relation(fields: [matchId], references: [matchId], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([status, queuedAt])
+  @@map("ranked_queue_ticket")
 }
 
 model AuthToken {
