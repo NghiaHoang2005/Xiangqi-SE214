@@ -5,9 +5,9 @@ BE SCRUM-201/202). The types live in `packages/shared/src/account.ts`. **If this
 types disagree, the types win.** Conventions (errors, `ApiError`) are the same as in
 `api-contract.md`.
 
-> Status: the server endpoints do not exist yet. The web app talks to a mock
-> (`apps/web/src/services/mock/account.ts`, `VITE_USE_MOCK=true`) that follows this page.
-> If the server ends up with a different shape, change the types first, then the web service.
+> Server status: Register, Login, Refresh and Me are implemented. Lockout/rate limiting,
+> Logout and password reset remain separate tasks. The browser mock remains available
+> with `VITE_USE_MOCK=true`.
 
 The email is the only login name (SRS UC-15/16). The server normalises it with
 `normalizeEmail` (trim + lower case) before any lookup. No new error codes: the ones below
@@ -48,11 +48,144 @@ Unknown emails are counted too, so the lock does not reveal whether an account e
 The web app calls these without `withSession`: here `ACCESS_DENIED` means wrong credentials,
 not an expired guest session.
 
+### Account configuration and cookies
+
+Set `ACCOUNT_TOKEN_SECRET` to a cryptographically random secret of at least 32 bytes
+(for example, generate 32 random bytes and encode as base64). There is no fallback.
+Missing/short secrets fail account token operations with a safe `500 INTERNAL_ERROR`;
+guest/game startup remains available. Set `ACCOUNT_ORIGIN` to the exact public browser
+origin (scheme, host and port, no trailing slash). Docker Compose forwards both settings.
+Login and Refresh require this exact `Origin`, JSON content type, and, when present,
+`Sec-Fetch-Site: same-origin`. Missing Origin is rejected too; API clients must send it.
+No credentialed cross-origin CORS is enabled. The origin is configured independently
+of Host/forwarded headers, so Vite/nginx ingress cannot bypass the check by spoofing Host.
+
+Cookies are `xq_account_access` and `xq_account_refresh`, both host-only,
+`Secure; HttpOnly; SameSite=Strict; Path=/api/auth`. Access has `Max-Age=900`.
+Remembered refresh has Max-Age equal to the remaining family lifetime; otherwise
+refresh has neither Max-Age nor Expires (browser session). Persistence mode is encoded
+in the opaque refresh token's hashed `p.`/`s.` prefix; altering it invalidates the token.
+Neither cookie overlaps or clears the guest-session cookie. Auth responses use
+`Cache-Control: no-store`. No tokens appear in JSON, URLs or application logging.
+
+For local HTTP through Vite only, set `ACCOUNT_ORIGIN=http://localhost:5173` and
+`ACCOUNT_COOKIE_INSECURE_LOCAL=true`. This allows an HTTP loopback origin and removes
+Secure on account cookies only; it is rejected with `NODE_ENV=production`.
+Keep the default false in production and serve the public origin over HTTPS.
+The shipped HTTP nginx demo needs an HTTPS ingress for production account cookies.
+The existing FE wrapper continues to send same-origin cookies without changes.
+
+### `POST /api/auth/refresh`
+
+Send JSON `{}` and the refresh cookie. Success is `200 AccountView` and replaces both
+account cookies. Invalid, missing, duplicate, malformed, expired or revoked refresh
+tokens return `401 ACCESS_DENIED` and clear both account cookies with matching options.
+CSRF failures return 403 without clearing cookies; infrastructure/configuration errors
+return 500 without clearing them. The response error mapper preserves requestId.
+
+Refresh tokens contain 256 random bits; only SHA-256 hashes are stored. Every login
+creates a new family with an **absolute 30-day deadline**, including session-cookie
+logins. Every successor inherits that deadline, so rotation cannot extend a family.
+The available Jira story, shared contract and schema do not specify sliding versus absolute expiry;
+this bounded policy is the minimal choice using existing `expiresAt`/`familyId` columns.
+There is no account enabled/disabled status in the current schema.
+
+Rotation locks the account row in a PostgreSQL transaction, rereads the token, marks
+it revoked and inserts one successor atomically. `revokedAt` represents consumption
+as well as revocation. Reuse of any revoked family member revokes all active members
+and **commits before** returning 401. No grace period is granted: simultaneous uses
+produce at most one successful rotation; the losing request revokes the successor.
+The account service serializes refresh calls across tabs (see session restoration below). Revoked token rows must be retained
+until the family deadline for reuse detection; retention cleanup is outside this task.
+
+A lost response after commit followed by a retry is treated as reuse and requires a
+new login. Rotation transactions are never automatically retried, including ambiguous
+commit failures. A DB failure before commit rolls back consumption and insertion.
+Access uses HS256 with a required environment key, fixed algorithm/type, issuer
+`xiangqi`, audience `xiangqi-account`, UUID subject, issued-at and exact 900-second
+expiry validation. `AccountTokens` is exported for later account-auth consumers;
+the game gateway and guest authorization remain as before. Family revocation does
+not revoke already issued access tokens; their maximum remaining lifetime is 15 minutes.
+
+SCRUM-202 integration: `AccountLoginService.login` receives normalized email; check
+lockout before credential verification, record failures at the common rejection branch
+(including unknown email), and clear counters on the success branch. No counters or
+lock policy are implemented here. The parent story mentions account/IP while the FE
+contract describes account-only lockout; that discrepancy belongs to SCRUM-202.
+
 ## `GET /api/auth/me`
 
 The account of the current cookies: `200 AccountView`, or `200 null` when nobody is signed in
 or the login expired (not an error: a guest is normal). The web app calls it once when it
 starts, so a remembered login survives a reload.
+
+GET Me verifies the access cookie only and never rotates or writes tokens. The real
+`AccountService.me()` restores the session for AppLayout bootstrap as follows:
+
+1. GET Me returns AccountView immediately when access is valid, with no refresh.
+2. If Me returns null, acquire the origin-wide exclusive Web Lock
+   `xiangqi-account-refresh`. After acquiring it, GET Me again: another tab may have
+   installed fresh cookies while this tab waited.
+3. Only if the second Me is still null, POST Refresh with JSON `{}` through the
+   existing API wrapper (`credentials: include`). The browser supplies Origin,
+   Sec-Fetch-Site and HttpOnly cookies; tokens never enter application JavaScript.
+   Return the AccountView from Refresh to bootstrap.
+4. Refresh `401 ACCESS_DENIED` resolves to null, covering missing, expired, revoked
+   and reused refresh tokens. No request is automatically retried. Network/500/CSRF
+   failures remain ApiRequestError rejections and do not clear account state or cookies.
+
+Login and Refresh use the **same** exclusive `xiangqi-account-refresh` Web Lock.
+Login cannot send its cookie-changing request until a pending Refresh response has
+been fully consumed, and vice versa. The callbacks never acquire this lock recursively.
+Refresh still rechecks Me after acquiring it. Native lock release on success or failure
+allows subsequent operations to proceed; errors are never retried outside the lock.
+
+Me calls share one in-flight promise within the current tab's session generation.
+An accepted Login increments that generation and invalidates the cached recovery both
+when it starts and when it settles (including failure). Older recovery results reject
+as operationally superseded rather than applying an old account. Me calls arriving
+during Login wait for it to settle before reading the session. A stale promise's finally
+handler cannot clear a newer generation's cached promise.
+
+Only **one Login is accepted at a time per tab**. An overlapping Login rejects with a
+client-side INTERNAL_ERROR before sending any request; it does not cancel the accepted
+Login or change cookies. Another Login can be submitted after the first settles.
+Across tabs, cookie-changing requests follow the shared lock queue; the last successful
+serialized Login determines the shared browser cookies. Each tab's store remains a
+snapshot: this change does not synchronize already displayed accounts between tabs.
+A new Me read observes the shared cookie session after earlier local recovery settles.
+
+The coordination channel contains only a fixed lock name, never tokens or account
+data. This relies on cooperating same-origin clients using this service; direct cookie
+mutation callers or older clients bypassing it are outside that coordination guarantee.
+
+Web Locks require a supporting browser and a secure context (HTTPS or trusted local
+loopback). When Web Locks are unavailable, valid access still works; if recovery is
+needed, the service rejects with a client-side INTERNAL_ERROR without attempting an
+uncoordinated rotation. Bootstrap leaves the current store untouched (initially a
+guest). Ordinary Login remains available with the same one-pending-Login-per-tab rule
+and local generation invalidation. Without Web Locks, competing Logins in different
+tabs cannot be ordered; cross-tab Login exclusion is not claimed in that fallback.
+No unsafe storage-based lock fallback is used.
+
+AppLayout retains its existing component-active and initial-store-identity checks.
+Results received after unmount or after a newer login/logout state update are ignored.
+Operational bootstrap failures leave state untouched; there is no new UI or retry loop.
+
+Validation: service/wrapper tests cover single-flight, cross-tab lock/recheck, deferred
+Login/Refresh races, generation invalidation, stale finally handlers, overlapping Login
+rejection, rejected refresh and lock release after failures. AppLayout tests cover a
+late real-service bootstrap response after Login, newer store state and unmount.
+PostgreSQL/HTTP tests cover expired access → Refresh → Me with replacement cookies.
+An Edge 159.0.4402.55 smoke check through real Vite ingress verified HttpOnly cookie
+transport, two tabs producing a single rotation, an active surviving family, and full
+AppLayout reload recovery with a controlled backend clock. It also held Refresh's
+response at the server before Set-Cookie was sent, then requested Login in the same
+tab and in a second tab: Login stayed queued, cookies were applied in the correct
+order, and fresh Me plus the Login tab's store identified the same new account.
+The same-tab superseded recovery could not overwrite that Login state. Browser validation
+used the explicit local HTTP override; production HTTPS/nginx and other browser engines
+were not exercised by that smoke check.
 
 ## `POST /api/auth/logout`
 

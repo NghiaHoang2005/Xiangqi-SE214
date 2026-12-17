@@ -17,6 +17,10 @@ export const LOGIN_LOCK_MINUTES = 15;
 export const INITIAL_ELO = 1200;
 /** FR-34 / AC-24: password-reset links expire after 30 minutes. */
 export const PASSWORD_RESET_TOKEN_TTL_MINUTES = 30;
+/** Account access lifetime (FR-32). */
+export const ACCOUNT_ACCESS_TTL_SECONDS = 15 * 60;
+/** Absolute refresh family lifetime, never extended by rotation. */
+export const ACCOUNT_REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface RegisterRequest {
   email: string;
