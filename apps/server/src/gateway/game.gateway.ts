@@ -41,7 +41,7 @@ import type { Server, Socket } from 'socket.io';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
 import type { MatchEnd } from '../modules/match/match.repository';
-import { MatchService } from '../modules/match/match.service';
+import { MatchService, type MatchEndPublication } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
 import { RoomCodeRateLimiter } from './room-code-rate-limiter';
@@ -75,7 +75,7 @@ export class GameGateway
   private readonly presenceOperations = new Map<string, Promise<unknown>>();
   private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
-  private readonly publishEnded = (payload: GameEndedPayload): void => {
+  private readonly publishEnded = ({ ratingUpdate, ...payload }: MatchEndPublication): void => {
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
     } catch {
@@ -83,6 +83,16 @@ export class GameGateway
         matchId: payload.matchId,
         reasonCode: 'DELIVERY_FAILED',
       });
+    }
+    if (ratingUpdate) {
+      try {
+        this.server.to(`match:${payload.matchId}`).emit(ServerEvent.RatingUpdated, ratingUpdate);
+      } catch {
+        this.logger.warn('DELIVERY_FAILED', {
+          matchId: payload.matchId,
+          reasonCode: 'DELIVERY_FAILED',
+        });
+      }
     }
   };
 
@@ -349,19 +359,7 @@ export class GameGateway
           }
         }
         if (result.expiredOffer) this.publishDrawOffer(result.expiredOffer);
-        if (result.ended) {
-          // A game-ending move is followed by GameEnded, exactly once per match (UC-13).
-          try {
-            this.server
-              .to(`match:${result.ended.matchId}`)
-              .emit(ServerEvent.GameEnded, result.ended);
-          } catch {
-            this.logger.warn('DELIVERY_FAILED', {
-              matchId: result.ended.matchId,
-              reasonCode: 'DELIVERY_FAILED',
-            });
-          }
-        }
+        if (result.ended) this.publishEnded(result.ended);
         return result.payload;
       });
     });

@@ -202,6 +202,7 @@ model Match {
   redAccount Account? @relation("MatchRedAccount", fields: [redAccountId], references: [accountId], onDelete: SetNull)
   blackAccount Account? @relation("MatchBlackAccount", fields: [blackAccountId], references: [accountId], onDelete: SetNull)
   moves      Move[]
+  ratingSettlement RatingSettlement?
   rankedTickets RankedQueueTicket[]
 
   @@index([redGuestId])
@@ -254,6 +255,10 @@ model Account {
   passwordHash    String   @map("password_hash")
   nickname        String?  @db.VarChar(32)
   elo             Int      @default(1200)
+  eloAchievedAt   DateTime @default(now()) @map("elo_achieved_at") @db.Timestamptz(3)
+  rankedWins      Int      @default(0) @map("ranked_wins")
+  rankedDraws     Int      @default(0) @map("ranked_draws")
+  rankedLosses    Int      @default(0) @map("ranked_losses")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   matchesRed     Match[]         @relation("MatchRedAccount")
@@ -264,6 +269,25 @@ model Account {
   rankedTickets  RankedQueueTicket[]
 
   @@map("account")
+}
+
+/// One immutable settlement per ranked match (BR-32).
+model RatingSettlement {
+  matchId        String   @id @map("match_id") @db.Uuid
+  redAccountId   String   @map("red_account_id") @db.Uuid
+  blackAccountId String   @map("black_account_id") @db.Uuid
+  redBefore      Int      @map("red_before")
+  redAfter       Int      @map("red_after")
+  blackBefore    Int      @map("black_before")
+  blackAfter     Int      @map("black_after")
+  winner         Side?
+  settledAt      DateTime @map("settled_at") @db.Timestamptz(3)
+
+  match Match @relation(fields: [matchId], references: [matchId], onDelete: Cascade)
+
+  @@index([redAccountId, settledAt])
+  @@index([blackAccountId, settledAt])
+  @@map("rating_settlement")
 }
 
 /// The SQL migration enforces one ACTIVE ticket per account via a partial unique index.
