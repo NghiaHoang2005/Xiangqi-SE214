@@ -86,15 +86,15 @@ Test files: apps/server/src/modules/match/ai-turn.test.ts,
 apps/server/src/gateway/move-accepted.test.ts and move-accepted.e2e.test.ts,
 plus the existing repository, clock, finalization and worker suites.
 
-The full workspace run passed **898 tests**: shared 20, rules 133, backend 381, frontend 364.
-All database suites ran. The opt-in AI benchmark was the sole skip in that run and then
-passed in its separate invocation. Workspaces and test files ran sequentially to avoid
+The latest full workspace run after merging main passed **1000 tests**: shared 20, rules 133, backend 483, frontend 364.
+All database suites ran on an isolated disposable PostgreSQL container during the merge validation, leaving other workspaces and their database configuration untouched. The opt-in AI benchmark was the sole skip in that run; it
+had already passed separately on the original implementation commit 2a25d44. Workspaces and test files ran sequentially to avoid
 frontend mock/timing noise and benchmark interference. No frontend changes were needed.
 Lint, build and typecheck passed; build preceded production-worker tests.
 
 ### Human-to-AI latency
 
-The benchmark uses the built production AiWorkerService, real PostgreSQL transactions and
+The benchmark results below were measured on commit 2a25d44; the conflict-resolution rerun did not repeat the 900-sample benchmark or change worker budgets. The benchmark uses the built production AiWorkerService, real PostgreSQL transactions and
 an actual authenticated Socket.IO client. Each workload uses five warmups followed by
 100 measured, sequential, fresh PVE matches: **900 measured samples and 45 warmups** across
 three positions and three difficulty levels. It validates exactly one persisted AI move

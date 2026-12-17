@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { StructuredLogger, setVerifiedMatchId } from '../../common/structured-logger';
+import { Injectable } from '@nestjs/common';
 import type { Match, Move, Prisma } from '@prisma/client';
 import {
   createInitialPosition,
@@ -26,6 +27,7 @@ import {
   isOnBoard,
   type ClockState,
   type GameEndedPayload,
+  type RatingUpdatedPayload,
   type MoveAcceptedPayload,
   type MatchSnapshot,
   type TimeControl,
@@ -46,6 +48,7 @@ import {
   type MoveDecision,
   type RunningMatch,
   type MatchEnd,
+  type SettledMatch,
   clearDrawOffer,
   openDrawOffer,
 } from './match.repository';
@@ -53,6 +56,9 @@ import { ClockService } from '../clock/clock.service';
 import { AiWorkerService } from '../ai/ai-worker.service';
 import { EventEmitter } from 'node:events';
 import { randomInt, randomUUID } from 'node:crypto';
+import { ratingPayload } from './rating-settlement';
+
+export type MatchEndPublication = GameEndedPayload & { ratingUpdate?: RatingUpdatedPayload };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -71,7 +77,7 @@ function square(value: unknown, field: string): Square {
 @Injectable()
 export class MatchService {
   readonly endEvents = new EventEmitter();
-  private readonly logger = new Logger(MatchService.name);
+  private readonly logger = new StructuredLogger(MatchService.name);
   private readonly aiTurns = new Map<string, Promise<void>>();
   private aiClosed = false;
 
@@ -97,7 +103,7 @@ export class MatchService {
     if (active) return active;
     const operation = this.runAITurn(matchId, version, ordered, publish)
       .catch(() =>
-        this.logger.warn(`AI orchestration failed matchId=${matchId} version=${version}`),
+        this.logger.warn('AI_ORCHESTRATION_FAILED', { matchId, reasonCode: 'AI_UNAVAILABLE' }),
       )
       .finally(() => {
         if (this.aiTurns.get(key) === operation) this.aiTurns.delete(key);
@@ -120,7 +126,7 @@ export class MatchService {
       try {
         publish(event, payload);
       } catch {
-        this.logger.warn(`AI delivery failed matchId=${matchId} version=${version} event=${event}`);
+        this.logger.warn('DELIVERY_FAILED', { matchId, reasonCode: 'DELIVERY_FAILED' });
       }
     };
     const current = () =>
@@ -211,9 +217,7 @@ export class MatchService {
         const ended = this.gameEnded(result.match);
         if (ended) emit(ServerEvent.GameEnded, ended);
       }).catch(async () => {
-        this.logger.warn(
-          `AI commit outcome requires reconciliation matchId=${matchId} version=${version}`,
-        );
+        this.logger.warn('AI_COMMIT_UNCERTAIN', { matchId, diagnostic: 'database' });
         // Read only: never re-submit an ambiguously committed transaction.
         await ordered(async () => {
           const latest = await read();
@@ -348,7 +352,10 @@ export class MatchService {
     try {
       return this.clock.expired(match, now);
     } catch {
-      this.logger.warn(`Clock timeout pre-filter skipped matchId=${match.matchId}`);
+      this.logger.warn('CLOCK_ROW_INVALID', {
+        matchId: match.matchId,
+        reasonCode: 'CLOCK_ROW_INVALID',
+      });
       return false;
     }
   }
@@ -360,8 +367,8 @@ export class MatchService {
     return result;
   }
 
-  private publishEnded(match: Match): void {
-    const payload = this.gameEnded(match);
+  private publishEnded(match: SettledMatch): void {
+    const payload = this.endPublication(match);
     if (payload) this.endEvents.emit('ended', payload);
   }
 
@@ -378,6 +385,7 @@ export class MatchService {
       const side =
         match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       if (match.status !== 'IN_PROGRESS') throw new DomainException(ErrorCode.GAME_FINISHED);
       if (match.mode === 'PVE') throw new DomainException(ErrorCode.VALIDATION_FAILED);
       const now = this.clock.now();
@@ -415,8 +423,8 @@ export class MatchService {
   answerDraw(
     guestId: string,
     request: DrawResponseRequest | undefined,
-  ): Promise<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }> {
-    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }>(
+  ): Promise<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }> {
+    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }>(
       guestId,
       request?.matchId,
       async (tx, match, side, now) => {
@@ -438,7 +446,7 @@ export class MatchService {
         ))!;
         return {
           offer: { ...offer, status: 'ACCEPTED', version: ended.version },
-          ended: this.gameEnded(ended),
+          ended: this.endPublication(ended),
         };
       },
     );
@@ -455,6 +463,7 @@ export class MatchService {
       const side =
         match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       const winner = side === 'RED' ? 'BLACK' : 'RED';
       if (match.status === 'FINISHED') {
         if (match.endReason === 'RESIGN' && match.winner === winner) {
@@ -535,6 +544,7 @@ export class MatchService {
       if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
+      setVerifiedMatchId(match.matchId);
       const now = this.clock.now();
       ended = await this.repository.timeoutLocked(tx, match, now);
       return this.buildSnapshot(tx, ended ?? match, now);
@@ -573,6 +583,7 @@ export class MatchService {
             })
           : null;
         if (match.roomId && seat?.guestId !== guestId) throw denied();
+        setVerifiedMatchId(match.matchId);
         // Validate the cursor before making any persistent change.
         if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
           invalid('afterPly');
@@ -696,6 +707,10 @@ export class MatchService {
     const position = match.snapshot as unknown as Position;
     const clocks = this.clock.remaining(match, now);
     const drawOffer = openDrawOffer(match);
+    const settlement =
+      match.mode === 'PVP_RANKED' && match.status === 'FINISHED'
+        ? await tx.ratingSettlement.findUnique({ where: { matchId: match.matchId } })
+        : null;
     return {
       matchId: match.matchId,
       mode: match.mode,
@@ -715,6 +730,7 @@ export class MatchService {
       serverTime: now.toISOString(),
       ...(ai ? { ai } : {}),
       ...(drawOffer ? { drawOffer } : {}),
+      ...(settlement ? { ratingChanges: ratingPayload(settlement).players } : {}),
       result:
         match.status === 'FINISHED' && match.endReason
           ? { winner: match.winner, endReason: match.endReason }
@@ -742,6 +758,7 @@ export class MatchService {
         if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
+        setVerifiedMatchId(match.matchId);
       },
       async (tx, match, now) => {
         snapshot = await this.buildSnapshot(tx, match, now);
@@ -759,7 +776,7 @@ export class MatchService {
     // Rebuild retries entirely from the persisted move, even if the match has advanced.
     const payload = this.movePayload(result.move);
     // A retry never ends the match again: GameEnded is sent once, with the first commit.
-    const ended = result.replayed ? null : this.gameEnded(result.match);
+    const ended = result.replayed ? null : this.endPublication(result.match);
     return {
       payload,
       replayed: result.replayed,
@@ -797,6 +814,11 @@ export class MatchService {
   }
 
   /** The GameEnded payload when `match` is finished, built from the committed row. */
+  private endPublication(match: SettledMatch): MatchEndPublication | null {
+    const ended = this.gameEnded(match);
+    return ended && match.ratingUpdate ? { ...ended, ratingUpdate: match.ratingUpdate } : ended;
+  }
+
   private gameEnded(match: Match): GameEndedPayload | null {
     if (match.status !== 'FINISHED' || !match.endReason || !match.endedAt) return null;
     const clocks = match.clocks as unknown as ClockState;

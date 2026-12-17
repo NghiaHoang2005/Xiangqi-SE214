@@ -40,6 +40,21 @@ function fixture() {
 const request = (matchId = 'match-a', version = 0) => ({ matchId, version }) as SubmitMoveRequest;
 
 describe('MoveAccepted publication', () => {
+  it('preserves ranked end publication while keeping rating metadata out of GameEnded', async () => {
+    const f = fixture();
+    const payload = { matchId: 'match-a', version: 5 };
+    const ended = { matchId: 'match-a', version: 5, winner: 'RED', endReason: 'CHECKMATE' };
+    const ratingUpdate = { matchId: 'match-a', version: 5, players: {} };
+    f.submitMove.mockResolvedValue({ payload, replayed: false, ended: { ...ended, ratingUpdate } });
+    expect(await f.gateway.submitMove(f.client, request())).toMatchObject({ ok: true });
+    expect(f.emit.mock.calls).toEqual([
+      [ServerEvent.MoveAccepted, payload],
+      [ServerEvent.GameEnded, ended],
+      [ServerEvent.RatingUpdated, ratingUpdate],
+    ]);
+    expect(f.startAITurn).not.toHaveBeenCalled();
+  });
+
   it('acknowledges the human before scheduling AI outside the publication queue', async () => {
     const f = fixture();
     f.submitMove.mockResolvedValue({

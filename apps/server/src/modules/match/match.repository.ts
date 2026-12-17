@@ -14,12 +14,14 @@ import {
   ErrorCode,
   type DrawOfferPayload,
   type MoveRejectionCode,
+  type RatingUpdatedPayload,
   type Piece,
   type Square,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { ClockService, type ClockedMatch } from '../clock/clock.service';
+import { settleRankedMatch } from './rating-settlement';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -38,6 +40,8 @@ export interface MatchEnd {
   winner: Side | null;
   endReason: EndReason;
 }
+
+export type SettledMatch = Match & { ratingUpdate?: RatingUpdatedPayload };
 
 /** The reducer accepted the move: the position and clocks after it. */
 export interface AcceptedMove {
@@ -149,7 +153,7 @@ export class MatchRepository {
     tx: Prisma.TransactionClient,
     match: Match,
     now: Date,
-  ): Promise<Match | null> {
+  ): Promise<SettledMatch | null> {
     if (!this.clock.expired(match, now)) return null;
     return this.finalizeLocked(
       tx,
@@ -179,7 +183,7 @@ export class MatchRepository {
     now: Date,
     moveState?: Pick<AcceptedMove, 'snapshot' | 'clocks' | 'turn'>,
     clocks?: Prisma.InputJsonValue,
-  ): Promise<Match | null> {
+  ): Promise<SettledMatch | null> {
     if (match.status !== 'IN_PROGRESS') return null;
     if (
       !(END_REASONS as readonly string[]).includes(end.endReason) ||
@@ -189,7 +193,7 @@ export class MatchRepository {
     ) {
       throw new DomainException(ErrorCode.VALIDATION_FAILED, 'Invalid match result');
     }
-    return tx.match.update({
+    const updated = await tx.match.update({
       where: { matchId: match.matchId },
       data: {
         ...(moveState ? { snapshot: moveState.snapshot, turn: moveState.turn } : {}),
@@ -206,6 +210,8 @@ export class MatchRepository {
         version: moveState ? match.version + 1 : { increment: 1 },
       },
     });
+    const ratingUpdate = await settleRankedMatch(tx, updated, end.winner, now);
+    return ratingUpdate ? { ...updated, ratingUpdate } : updated;
   }
 
   /** Runs `work` in a transaction holding the match row lock, so commits are serialized. */

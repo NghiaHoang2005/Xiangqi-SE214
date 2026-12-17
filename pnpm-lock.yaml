@@ -59,6 +59,9 @@ importers:
       hash-wasm:
         specifier: 4.12.0
         version: 4.12.0
+      ipaddr.js:
+        specifier: 1.9.1
+        version: 1.9.1
       prisma:
         specifier: 6.19.3
         version: 6.19.3(magicast@0.3.5)(typescript@5.9.3)
