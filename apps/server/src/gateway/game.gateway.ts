@@ -44,6 +44,8 @@ import type { MatchEnd } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
+import { RoomCodeRateLimiter } from './room-code-rate-limiter';
+import { ClientIpResolver } from './client-ip';
 
 function socketRoomName(roomId: string): string {
   return `room:${roomId}`;
@@ -68,6 +70,8 @@ export class GameGateway
   private readonly logger = new StructuredLogger(GameGateway.name);
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
+  private readonly roomCodeRateLimiter = new RoomCodeRateLimiter();
+  private readonly clientIp = new ClientIpResolver(process.env.TRUSTED_PROXY_CIDRS);
   private readonly presenceOperations = new Map<string, Promise<unknown>>();
   private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
@@ -144,6 +148,7 @@ export class GameGateway
       });
     });
     this.expiryTimer = setInterval(() => {
+      this.roomCodeRateLimiter.cleanup();
       if (this.expiryRun) return;
       this.expiryRun = this.expireRooms().finally(() => {
         this.expiryRun = undefined;
@@ -263,6 +268,15 @@ export class GameGateway
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
         const guest = await this.authenticateGuest(client);
+        // Count malformed code attempts too. Only an explicit roomId-only request is exempt.
+        if (payload?.roomId === undefined || payload?.joinCode !== undefined) {
+          this.roomCodeRateLimiter.consume(
+            this.clientIp.resolve(
+              client.conn.remoteAddress,
+              client.handshake.headers['x-forwarded-for'],
+            ),
+          );
+        }
         const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
         await client.join(socketRoomName(room.roomId));
         this.trackRoom(client, room.roomId);
