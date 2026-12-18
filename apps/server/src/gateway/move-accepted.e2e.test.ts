@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { createInitialPosition, parseFen, stateHash } from '@xiangqi/rules';
+import { createInitialPosition, generateLegalMoves, parseFen, stateHash } from '@xiangqi/rules';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import {
   ClientEvent,
   ServerEvent,
@@ -24,6 +26,7 @@ import { PrismaService } from '../database/prisma.service';
 import { MatchRepository } from '../modules/match/match.repository';
 import { MatchService } from '../modules/match/match.service';
 import { ClockService } from '../modules/clock/clock.service';
+import { AiWorkerService } from '../modules/ai/ai-worker.service';
 import { RoomService } from '../modules/room/room.service';
 import { TEST_DATABASE_URL, hasTestDb, resetTestDatabase } from '../test/test-db';
 
@@ -89,6 +92,427 @@ describe.skipIf(!hasTestDb)('MoveAccepted room delivery (e2e)', () => {
   async function barrier(socket: Socket) {
     await ack(socket, SystemEvent.Ping, {});
   }
+
+  it.skipIf(process.env.AI_TURN_BENCHMARK !== '1')(
+    'measures human submission to AI publication with real PostgreSQL, Socket.IO and workers',
+    async () => {
+      const requireBuilt = createRequire(resolve(process.cwd(), 'package.json'));
+      const BuiltWorker = (
+        requireBuilt('./dist/modules/ai/ai-worker.service.js') as {
+          AiWorkerService: new () => AiWorkerService;
+        }
+      ).AiWorkerService;
+      const worker = new BuiltWorker();
+      const search = vi
+        .spyOn(app.get(AiWorkerService), 'chooseMove')
+        .mockImplementation((position, difficulty) => worker.chooseMove(position, difficulty));
+      const human = await guest();
+      try {
+        for (const [name, position] of [
+          ['opening', createInitialPosition()],
+          ['midgame', parseFen('3k5/9/r8/9/r8/9/R1p6/9/9/4K4 w')],
+          ['endgame', parseFen('3k5/9/9/9/6p2/2P6/9/9/9/4K4 w')],
+        ] as const) {
+          const fromIndex = position.board.findIndex(
+            (piece, index) =>
+              piece?.side === 'RED' &&
+              generateLegalMoves(position.board, { file: index % 9, rank: Math.floor(index / 9) })
+                .length > 0,
+          );
+          const from = { file: fromIndex % 9, rank: Math.floor(fromIndex / 9) };
+          const to = generateLegalMoves(position.board, from)[0];
+          for (const difficulty of ['EASY', 'MEDIUM', 'HARD'] as const) {
+            const durations: number[] = [];
+            for (let sample = 0; sample < 105; sample++) {
+              const stored = await db.match.create({
+                data: {
+                  mode: 'PVE',
+                  redGuestId: human.guestId,
+                  aiSide: 'BLACK',
+                  aiDifficulty: difficulty,
+                  snapshot: { ...position },
+                  turn: 'RED',
+                  timeControl: { initialMinutes: 10, incrementSeconds: 0 },
+                  clocks: {
+                    redMs: 600000,
+                    blackMs: 600000,
+                    turnStartedAt: new Date().toISOString(),
+                  },
+                },
+              });
+              const matchId = stored.matchId;
+              await ack(human.socket, ClientEvent.JoinMatch, { matchId });
+              let finish!: (time: number) => void;
+              const received = new Promise<number>((r) => {
+                finish = r;
+              });
+              const listener = (payload: MoveAcceptedPayload) => {
+                if (payload.matchId === matchId && payload.actorType === 'AI')
+                  finish(performance.now());
+              };
+              human.socket.on(ServerEvent.MoveAccepted, listener);
+              try {
+                const start = performance.now();
+                expect(
+                  await ack(human.socket, ClientEvent.SubmitMove, {
+                    matchId,
+                    version: 0,
+                    moveId: randomUUID(),
+                    from,
+                    to,
+                  }),
+                ).toMatchObject({ ok: true });
+                const completed = await Promise.race([
+                  received,
+                  new Promise<never>((_, reject) => {
+                    const timer = setTimeout(
+                      () => reject(new Error('AI benchmark timed out')),
+                      35000,
+                    ).unref();
+                    void received.then(() => clearTimeout(timer));
+                  }),
+                ]);
+                if (sample >= 5) durations.push(completed - start);
+                expect(await db.move.count({ where: { matchId, actorType: 'AI' } })).toBe(1);
+              } finally {
+                human.socket.off(ServerEvent.MoveAccepted, listener);
+              }
+            }
+            durations.sort((a, b) => a - b);
+            console.info(
+              `SCRUM-191 human-to-AI socket benchmark ${name} ${difficulty} warmup=5 n=100 p50=${durations[49].toFixed(1)}ms p95=${durations[94].toFixed(1)}ms max=${durations[99].toFixed(1)}ms`,
+            );
+            expect(durations[94]).toBeLessThanOrEqual(2000);
+          }
+        }
+      } finally {
+        search.mockRestore();
+        await worker.onModuleDestroy();
+      }
+    },
+    900000,
+  );
+
+  it('orchestrates PVE through sockets without holding the PostgreSQL row lock during search', async () => {
+    const game = await match();
+    const matchId = game.stored.matchId;
+    await db.match.update({
+      where: { matchId },
+      data: {
+        mode: 'PVE',
+        blackGuestId: null,
+        aiSide: 'BLACK',
+        aiDifficulty: 'EASY',
+      },
+    });
+    await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+    const second = io(baseUrl, {
+      transports: ['websocket'],
+      reconnection: false,
+      extraHeaders: game.red.socket.io.opts.extraHeaders,
+    });
+    sockets.push(second);
+    await new Promise<void>((resolve, reject) => {
+      second.once('connect', resolve);
+      second.once('connect_error', reject);
+    });
+    expect(await ack(second, ClientEvent.JoinMatch, { matchId })).toMatchObject({ ok: true });
+    let release!: () => void;
+    const events: string[] = [];
+    for (const event of [ServerEvent.AIThinking, ServerEvent.MoveAccepted, ServerEvent.GameEnded])
+      game.red.socket.on(event, () => events.push(event));
+    const worker = vi
+      .spyOn(app.get(AiWorkerService), 'chooseMove')
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return {
+          move: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } },
+          completedDepth: 0,
+          elapsedMs: 1,
+          source: 'fallback',
+        };
+      });
+    try {
+      const request = move(matchId);
+      const responses = await Promise.all([
+        ack(second, ClientEvent.SubmitMove, request),
+        ack(game.red.socket, ClientEvent.SubmitMove, request),
+      ]);
+      expect(responses).toEqual([
+        expect.objectContaining({ ok: true }),
+        expect.objectContaining({ ok: true }),
+      ]);
+      await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
+      // This independent transaction must acquire the same row lock while the worker waits.
+      await app.get(MatchRepository).withLockedMatch(matchId, async (_tx, current) => {
+        expect(current.version).toBe(1);
+      });
+      await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+      release();
+      await vi.waitFor(async () => expect(await db.move.count({ where: { matchId } })).toBe(2));
+      await barrier(game.red.socket);
+      const rows = await db.move.findMany({ where: { matchId }, orderBy: { ply: 'asc' } });
+      expect(rows.map((row) => row.actorType)).toEqual(['HUMAN', 'AI']);
+      expect(rows[1].guestId).toBeNull();
+      expect(worker).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(events).toEqual(['MoveAccepted', 'AIThinking', 'MoveAccepted']),
+      );
+    } finally {
+      release?.();
+      worker.mockRestore();
+    }
+  });
+
+  it.each(['recover', 'unavailable', 'busy', 'null', 'illegal'] as const)(
+    'keeps authoritative PVE state consistent after search result %s',
+    async (failure) => {
+      const game = await match();
+      const matchId = game.stored.matchId;
+      await db.match.update({
+        where: { matchId },
+        data: {
+          mode: 'PVE',
+          blackGuestId: null,
+          aiSide: 'BLACK',
+          aiDifficulty: 'EASY',
+        },
+      });
+      await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+      const events: Array<{ event: string; payload: Record<string, unknown> }> = [];
+      for (const event of [ServerEvent.AIThinking, ServerEvent.AIError, ServerEvent.MoveAccepted])
+        game.red.socket.on(event, (payload) => events.push({ event, payload }));
+      const valid = {
+        move: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } },
+        source: 'fallback',
+        elapsedMs: 0,
+        completedDepth: 0,
+      } as const;
+      const worker = vi.spyOn(app.get(AiWorkerService), 'chooseMove');
+      if (failure === 'recover')
+        worker.mockRejectedValueOnce(new Error('AI_UNAVAILABLE')).mockResolvedValueOnce(valid);
+      else if (failure === 'null')
+        worker.mockResolvedValue({ ...valid, move: null, source: 'no-legal-move' });
+      else if (failure === 'illegal')
+        worker.mockResolvedValue({
+          ...valid,
+          move: { from: { file: 0, rank: 0 }, to: { file: 0, rank: 1 } },
+        });
+      else worker.mockRejectedValue(new Error(failure === 'busy' ? 'AI_BUSY' : 'AI_UNAVAILABLE'));
+      try {
+        const human = await ack<MoveAcceptedPayload>(
+          game.red.socket,
+          ClientEvent.SubmitMove,
+          move(matchId),
+        );
+        expect(human).toMatchObject({ ok: true, data: { actorType: 'HUMAN', version: 1 } });
+        await vi.waitFor(() =>
+          expect(
+            events.some(({ event, payload }) =>
+              failure === 'recover'
+                ? event === 'MoveAccepted' && payload.actorType === 'AI'
+                : event === 'AIError',
+            ),
+          ).toBe(true),
+        );
+        expect(worker).toHaveBeenCalledTimes(2);
+        expect(
+          events.filter((e) => e.event === 'AIThinking').map((e) => e.payload.attempt),
+        ).toEqual([1, 2]);
+        const current = await db.match.findUniqueOrThrow({ where: { matchId } });
+        const rows = await db.move.findMany({ where: { matchId }, orderBy: { ply: 'asc' } });
+        if (failure === 'recover') {
+          expect(rows.map((row) => row.actorType)).toEqual(['HUMAN', 'AI']);
+          expect(rows[1].guestId).toBeNull();
+          expect(current).toMatchObject({ version: 2, turn: 'RED', status: 'IN_PROGRESS' });
+          expect(current.clocks).toEqual(rows[1].clockAfter);
+          expect(events.filter((e) => e.event === 'AIError')).toHaveLength(0);
+        } else {
+          expect(rows).toHaveLength(1);
+          expect(current).toMatchObject({ version: 1, turn: 'BLACK', status: 'IN_PROGRESS' });
+          expect(current.clocks).toEqual(rows[0].clockAfter);
+          expect(
+            stateHash(current.snapshot as unknown as ReturnType<typeof createInitialPosition>),
+          ).toBe(rows[0].stateHash);
+          expect(events.at(-1)).toEqual({
+            event: 'AIError',
+            payload: {
+              matchId,
+              version: 1,
+              side: 'BLACK',
+              retryable: true,
+              reasonCode: 'AI_UNAVAILABLE',
+            },
+          });
+        }
+      } finally {
+        worker.mockRestore();
+      }
+    },
+  );
+
+  it.each(['stale', 'timeout'] as const)(
+    'discards a searched move after a PostgreSQL %s race',
+    async (race) => {
+      const game = await match();
+      const matchId = game.stored.matchId;
+      await db.match.update({
+        where: { matchId },
+        data: { mode: 'PVE', blackGuestId: null, aiSide: 'BLACK', aiDifficulty: 'EASY' },
+      });
+      await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+      const events: string[] = [];
+      for (const event of [ServerEvent.AIThinking, ServerEvent.MoveAccepted, ServerEvent.GameEnded])
+        game.red.socket.on(event, () => events.push(event));
+      let release!: () => void;
+      const worker = vi
+        .spyOn(app.get(AiWorkerService), 'chooseMove')
+        .mockImplementationOnce(async () => {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return {
+            move: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } },
+            source: 'fallback',
+            elapsedMs: 0,
+            completedDepth: 0,
+          };
+        });
+      try {
+        await ack(game.red.socket, ClientEvent.SubmitMove, move(matchId));
+        await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
+        const pending = app.get(MatchService).startAITurn(
+          matchId,
+          1,
+          (work) => work(),
+          () => {},
+        );
+        await app.get(MatchRepository).withLockedMatch(matchId, async (tx) => {
+          await tx.match.update({
+            where: { matchId },
+            data:
+              race === 'stale'
+                ? { version: { increment: 1 } }
+                : {
+                    clocks: { redMs: 600000, blackMs: 0, turnStartedAt: new Date().toISOString() },
+                  },
+          });
+        });
+        release();
+        await pending;
+        expect(await db.move.count({ where: { matchId } })).toBe(1);
+        const current = await db.match.findUniqueOrThrow({ where: { matchId } });
+        expect(current.version).toBe(2);
+        if (race === 'timeout') {
+          expect(current).toMatchObject({
+            status: 'FINISHED',
+            winner: 'RED',
+            endReason: 'TIMEOUT',
+          });
+          await vi.waitFor(() =>
+            expect(events).toEqual(['MoveAccepted', 'AIThinking', 'GameEnded']),
+          );
+        } else {
+          expect(current.status).toBe('IN_PROGRESS');
+          await barrier(game.red.socket);
+          expect(events).toEqual(['MoveAccepted', 'AIThinking']);
+        }
+      } finally {
+        release?.();
+        worker.mockRestore();
+      }
+    },
+  );
+
+  it('publishes a terminal AI move before one persisted GameEnded over Socket.IO', async () => {
+    const game = await match(parseFen('3k5/9/8R/9/8r/9/9/3r1r3/r8/4K4 w'));
+    const matchId = game.stored.matchId;
+    await db.match.update({
+      where: { matchId },
+      data: { mode: 'PVE', blackGuestId: null, aiSide: 'BLACK', aiDifficulty: 'EASY' },
+    });
+    await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+    const events: string[] = [];
+    for (const event of [ServerEvent.AIThinking, ServerEvent.MoveAccepted, ServerEvent.GameEnded])
+      game.red.socket.on(event, () => events.push(event));
+    const worker = vi.spyOn(app.get(AiWorkerService), 'chooseMove').mockResolvedValueOnce({
+      move: { from: { file: 8, rank: 5 }, to: { file: 4, rank: 5 } },
+      source: 'fallback',
+      elapsedMs: 0,
+      completedDepth: 0,
+    });
+    try {
+      const request = { ...move(matchId), from: { file: 8, rank: 7 }, to: { file: 8, rank: 8 } };
+      expect(await ack(game.red.socket, ClientEvent.SubmitMove, request)).toMatchObject({
+        ok: true,
+      });
+      await vi.waitFor(() =>
+        expect(events).toEqual(['MoveAccepted', 'AIThinking', 'MoveAccepted', 'GameEnded']),
+      );
+      expect(await db.match.findUnique({ where: { matchId } })).toMatchObject({
+        status: 'FINISHED',
+        version: 2,
+        winner: 'BLACK',
+        endReason: 'CHECKMATE',
+      });
+      expect(await ack(game.red.socket, ClientEvent.SubmitMove, request)).toMatchObject({
+        ok: true,
+        data: { version: 1 },
+      });
+      await barrier(game.red.socket);
+      expect(events.filter((event) => event === 'GameEnded')).toHaveLength(1);
+      expect(await db.move.count({ where: { matchId } })).toBe(2);
+      expect(worker).toHaveBeenCalledTimes(1);
+    } finally {
+      worker.mockRestore();
+    }
+  });
+
+  it('discards an AI result after authoritative finalization during search', async () => {
+    const game = await match();
+    const matchId = game.stored.matchId;
+    await db.match.update({
+      where: { matchId },
+      data: { mode: 'PVE', blackGuestId: null, aiSide: 'BLACK', aiDifficulty: 'EASY' },
+    });
+    await ack(game.red.socket, ClientEvent.JoinMatch, { matchId });
+    let release!: () => void;
+    const worker = vi
+      .spyOn(app.get(AiWorkerService), 'chooseMove')
+      .mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return {
+          move: { from: { file: 0, rank: 6 }, to: { file: 0, rank: 5 } },
+          completedDepth: 0,
+          elapsedMs: 1,
+          source: 'fallback',
+        };
+      });
+    try {
+      await ack(game.red.socket, ClientEvent.SubmitMove, move(matchId));
+      await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1));
+      await ack(game.red.socket, ClientEvent.Resign, { matchId, version: 1 });
+      release();
+      await app.get(MatchService).startAITurn(
+        matchId,
+        1,
+        (work) => work(),
+        () => {},
+      );
+      expect(await db.move.count({ where: { matchId } })).toBe(1);
+      expect(await db.match.findUnique({ where: { matchId } })).toMatchObject({
+        status: 'FINISHED',
+        endReason: 'RESIGN',
+      });
+    } finally {
+      release?.();
+      worker.mockRestore();
+    }
+  });
 
   it('returns a full 300-ply resume over Socket.IO within 2 seconds at p95', async () => {
     const red = await guest();
