@@ -1,8 +1,7 @@
 import { Link } from 'react-router-dom';
 import { paths } from '../routes';
-import { PlaceholderPage } from './PlaceholderPage';
 
-// UI text is Vietnamese (FR-25). Each placeholder names the story that replaces it.
+// UI text is Vietnamese (FR-25).
 
 export { HomePage } from './HomePage';
 export { CreateRoomPage } from './CreateRoomPage';
