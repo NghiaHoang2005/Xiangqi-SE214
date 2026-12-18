@@ -10,6 +10,6 @@ import { GuestSessionService } from './guest-session.service';
 @Module({
   controllers: [GuestSessionController, AccountController, AccountLoginController],
   providers: [GuestSessionService, AccountLoginService, AccountClock, AccountTokens],
-  exports: [GuestSessionService, AccountTokens],
+  exports: [GuestSessionService, AccountTokens, AccountClock],
 })
 export class AuthModule {}

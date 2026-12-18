@@ -111,9 +111,26 @@ const match: MatchService = {
     onScopedEvent('matchId', ServerEvent.RatingUpdated, matchId, listener),
 };
 
+let rankedConnection: Promise<boolean> | undefined;
+function reconnectRanked(): Promise<boolean> {
+  if (!rankedConnection) {
+    rankedConnection = connectSocket().finally(() => {
+      rankedConnection = undefined;
+    });
+  }
+  return rankedConnection;
+}
+
 const ranked: RankedService = {
-  joinQueue: () => request(ClientEvent.JoinRankedQueue, {}),
-  cancelQueue: (ticketId) => request(ClientEvent.CancelRankedQueue, ticketId ? { ticketId } : {}),
+  // Login/refresh may have replaced the access cookie since the guest handshake.
+  joinQueue: async () => {
+    await reconnectRanked();
+    return request(ClientEvent.JoinRankedQueue, {});
+  },
+  cancelQueue: async (ticketId) => {
+    await reconnectRanked();
+    return request(ClientEvent.CancelRankedQueue, ticketId ? { ticketId } : {});
+  },
   onMatchFound: (listener) => {
     const socket = getSocket();
     socket.on(ServerEvent.MatchFound, listener);

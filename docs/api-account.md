@@ -61,7 +61,10 @@ No credentialed cross-origin CORS is enabled. The origin is configured independe
 of Host/forwarded headers, so Vite/nginx ingress cannot bypass the check by spoofing Host.
 
 Cookies are `xq_account_access` and `xq_account_refresh`, both host-only,
-`Secure; HttpOnly; SameSite=Strict; Path=/api/auth`. Access has `Max-Age=900`.
+`Secure; HttpOnly; SameSite=Strict`. Access has `Path=/; Max-Age=900` so ranked
+Socket.IO commands can authenticate; refresh keeps `Path=/api/auth`. Login/Refresh
+also delete the legacy access cookie at `/api/auth`, so existing sessions need one
+Login or Refresh to migrate. See [ranked transport and auth](api-ranked.md).
 Remembered refresh has Max-Age equal to the remaining family lifetime; otherwise
 refresh has neither Max-Age nor Expires (browser session). Persistence mode is encoded
 in the opaque refresh token's hashed `p.`/`s.` prefix; altering it invalidates the token.
@@ -79,7 +82,7 @@ The existing FE wrapper continues to send same-origin cookies without changes.
 
 Send JSON `{}` and the refresh cookie. Success is `200 AccountView` and replaces both
 account cookies. Invalid, missing, duplicate, malformed, expired or revoked refresh
-tokens return `401 ACCESS_DENIED` and clear both account cookies with matching options.
+tokens return `401 ACCESS_DENIED` and clear access at both paths and the refresh cookie.
 CSRF failures return 403 without clearing cookies; infrastructure/configuration errors
 return 500 without clearing them. The response error mapper preserves requestId.
 

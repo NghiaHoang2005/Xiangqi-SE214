@@ -70,6 +70,7 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
   const cookies = (r: Response) =>
     r.headers
       .getSetCookie()
+      .filter((c) => !c.includes('Expires=Thu, 01 Jan 1970'))
       .map((c) => c.split(';')[0])
       .join('; ');
   const refresh = (r: Response) =>
@@ -98,14 +99,16 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     expect(account).toEqual({ accountId: expect.any(String), email, elo: 1200 });
     expect(r.headers.get('cache-control')).toBe('no-store');
     const headers = r.headers.getSetCookie();
-    expect(headers).toHaveLength(2);
+    expect(headers).toHaveLength(3);
     for (const header of headers) {
       expect(header).toContain('; Secure');
       expect(header).toContain('; HttpOnly');
       expect(header).toContain('; SameSite=Strict');
-      expect(header).toContain('; Path=/api/auth');
     }
-    expect(headers.find((c) => c.startsWith(ACCESS_COOKIE))).toContain('Max-Age=900');
+    expect(headers.find((c) => c.startsWith(ACCESS_COOKIE) && c.includes('Max-Age=900'))).toContain(
+      '; Path=/;',
+    );
+    expect(headers.find((c) => c.startsWith(REFRESH_COOKIE))).toContain('; Path=/api/auth');
     expect(headers.find((c) => c.startsWith(REFRESH_COOKIE))).toContain('Max-Age=2592000');
     const row = await db.authToken.findUniqueOrThrow({
       where: { tokenHash: refreshHash(refresh(r)) },
@@ -130,7 +133,7 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     expect(renewed.status).toBe(200);
     expect(await renewed.json()).toEqual(account);
     expect(refresh(renewed)).not.toBe(old);
-    expect(renewed.headers.getSetCookie()).toHaveLength(2);
+    expect(renewed.headers.getSetCookie()).toHaveLength(3);
     expect(await (await request('/auth/me', undefined, cookies(renewed))).json()).toEqual(account);
     expect(
       (await db.authToken.findUniqueOrThrow({ where: { tokenId: before.tokenId } })).revokedAt,
@@ -210,7 +213,7 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     expect(next.status).toBe(200);
     const replay = await rotate(raw);
     expect(replay.status).toBe(401);
-    expect(replay.headers.getSetCookie()).toHaveLength(2);
+    expect(replay.headers.getSetCookie()).toHaveLength(3);
     expect(replay.headers.getSetCookie().every((c) => c.includes('Expires=Thu, 01 Jan 1970'))).toBe(
       true,
     );
