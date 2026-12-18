@@ -105,8 +105,6 @@ expiry validation. `AccountTokens` is exported for later account-auth consumers;
 the game gateway and guest authorization remain as before. Family revocation does
 not revoke already issued access tokens; their maximum remaining lifetime is 15 minutes.
 
-
-
 ## `GET /api/auth/me`
 
 The account of the current cookies: `200 AccountView`, or `200 null` when nobody is signed in
