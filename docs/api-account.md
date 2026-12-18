@@ -5,7 +5,7 @@ BE SCRUM-201/202). The types live in `packages/shared/src/account.ts`. **If this
 types disagree, the types win.** Conventions (errors, `ApiError`) are the same as in
 `api-contract.md`.
 
-> Server status: Register, Login, Refresh and Me are implemented. Lockout/rate limiting,
+> Server status: Register, Login, Refresh, Me and login rate limiting are implemented.
 > Logout and password reset remain separate tasks. The browser mock remains available
 > with `VITE_USE_MOCK=true`.
 
@@ -39,9 +39,7 @@ never in the body.
 | 401    | `ACCESS_DENIED` — same body for an unknown email and a wrong password (US-39) |
 | 429    | `RATE_LIMITED`, `details.retryAfterSeconds` — locked, see below               |
 
-Lock (US-39, CFG-16/17): `LOGIN_MAX_FAILURES` (5) wrong logins for the same normalized email within
-`LOGIN_LOCK_MINUTES` (15) minutes lock that account for 15 minutes. Failures from different accounts
-are never combined by IP, since users may share a network. The 5th wrong try already answers `429`.
+Lock: independent normalized-email and server-resolved IP quotas enforce 5 failures in a rolling 15-minute window; the fifth failure returns 429 and locks for 15 minutes. This supersedes the old account-only description, following the parent Jira acceptance criteria. Shared networks share the IP quota.
 While locked even the right password gets `429`. A successful login clears the account counter.
 Unknown emails are counted too, so the lock does not reveal whether an account exists.
 
@@ -106,12 +104,6 @@ Access uses HS256 with a required environment key, fixed algorithm/type, issuer
 expiry validation. `AccountTokens` is exported for later account-auth consumers;
 the game gateway and guest authorization remain as before. Family revocation does
 not revoke already issued access tokens; their maximum remaining lifetime is 15 minutes.
-
-SCRUM-202 integration: `AccountLoginService.login` receives normalized email; check
-lockout before credential verification, record failures at the common rejection branch
-(including unknown email), and clear counters on the success branch. No counters or
-lock policy are implemented here. The parent story mentions account/IP while the FE
-contract describes account-only lockout; that discrepancy belongs to SCRUM-202.
 
 ## `GET /api/auth/me`
 
@@ -211,3 +203,25 @@ Body `PasswordResetConfirmRequest { token, newPassword }`.
 | 400    | `VALIDATION_FAILED`, `details { field: 'token', reason: 'TOKEN_INVALID' \| 'TOKEN_EXPIRED' \| 'TOKEN_USED' }` |
 
 Reset tokens are single-use and expire after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (30 minutes, FR-34).
+
+### Login limiter implementation (SCRUM-202)
+
+Based on dependent PR #104 (feature/SCRUM-201-login-token-rotation), not yet merged.
+Uses the existing ClientIpResolver with TRUSTED_PROXY_CIDRS and the socket peer;
+untrusted forwarding headers and payload IPs have no authority.
+Failures at exactly now minus 15 minutes are excluded; locks expire at the exact deadline.
+Locked requests do not extend deadlines. Retry seconds use ceil and the maximum active deadline.
+Unknown accounts and wrong passwords share the rejection path. Successful verification clears
+only account history; IP history remains. Malformed emails count against IP; malformed passwords
+count against both keys. Invalid remember payloads count against IP; origin/configuration failures do not count.
+Database, verification infrastructure and signing errors do not count as bad credentials.
+The post-verification synchronous check is the success decision point before token creation.
+Storage is process-local, capped at 20,000 entries with lazy expiry cleanup on checks and no timers.
+Capacity pressure fails closed with 429; restart loses counters and replicas do not share quota.
+No credentials or quota keys are returned or logged by the limiter.
+
+Admission is bounded to 64 in-flight login operations per process, with immediate 429
+and retryAfterSeconds=1 at capacity, no queue and release on all error paths.
+Success is linearized at the synchronous post-Argon2 check; a later lock does not
+retroactively cancel an already accepted login while its token write is pending.
+Account history is cleared only after the token write succeeds.

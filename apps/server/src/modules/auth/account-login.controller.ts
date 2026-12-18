@@ -1,3 +1,5 @@
+import { ClientIpResolver } from '../../gateway/client-ip';
+import { LoginRateLimiter } from './login-rate-limiter';
 import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import {
   ErrorCode,
@@ -13,9 +15,11 @@ import { ACCESS_COOKIE, REFRESH_COOKIE, accountCookie, AccountClock } from './ac
 
 @Controller('auth')
 export class AccountLoginController {
+  private readonly resolver = new ClientIpResolver(process.env.TRUSTED_PROXY_CIDRS);
   constructor(
     private readonly loginService: AccountLoginService,
     private readonly clock: AccountClock,
+    private readonly limiter: LoginRateLimiter,
   ) {}
 
   private options(): CookieOptions {
@@ -76,22 +80,31 @@ export class AccountLoginController {
     res.setHeader('Cache-Control', 'no-store');
     this.protect(req);
     this.options();
+    const ip = this.resolver.resolve(req.socket.remoteAddress, req.headers['x-forwarded-for']);
     const email = typeof body?.email === 'string' ? normalizeEmail(body.email) : '';
-    if (!isValidEmail(email))
+    if (!isValidEmail(email)) {
+      this.limiter.check([`ip:${ip}`]);
+      this.limiter.failure([`ip:${ip}`]);
       throw new DomainException(ErrorCode.VALIDATION_FAILED, undefined, undefined, {
         field: 'email',
       });
-    if (typeof body?.remember !== 'boolean')
+    }
+    this.limiter.check([`account:${email}`, `ip:${ip}`]);
+    if (typeof body?.remember !== 'boolean') {
+      this.limiter.failure([`ip:${ip}`]);
       throw new DomainException(ErrorCode.VALIDATION_FAILED, undefined, undefined, {
         field: 'remember',
       });
+    }
     if (
       typeof body?.password !== 'string' ||
       body.password.length === 0 ||
       body.password.length > PASSWORD_MAX_LENGTH
-    )
+    ) {
+      this.limiter.failure([`ip:${ip}`, `account:${email}`]);
       throw denied();
-    const result = await this.loginService.login(email, body.password, body.remember);
+    }
+    const result = await this.loginService.login(email, body.password, body.remember, ip);
     this.setCookies(res, result);
     return result.account;
   }
