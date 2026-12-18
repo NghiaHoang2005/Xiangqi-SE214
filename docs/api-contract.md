@@ -156,6 +156,11 @@ Request `JoinMatchRequest = { matchId, afterPly? }` → Ack `JoinMatchResult`, a
 `MatchSnapshot` with `history: MoveAcceptedPayload[]`. Not in SRS 9.3: it is how a
 socket gets the match events and the state after a reload.
 
+For `PVP_RANKED`, the private Ack also includes `mySide?: Side`. The server returns
+the authenticated account's seat on every successful join, including reconnects,
+incremental history requests and finished games. Guest PVP and AI omit this field.
+It is separate from the stored position, state hash and shared broadcasts.
+
 - The server joins the socket to the Socket.IO room `match:<matchId>`. A socket that never sent
   `JoinMatch` gets no `MoveAccepted` / `GameEnded`.
 - Socket.IO forgets room membership on reconnect, so the client sends `JoinMatch` on opening
@@ -497,4 +502,8 @@ Multi-process presence would require shared socket membership and serialization 
 `JoinRankedQueue` and `CancelRankedQueue` use the existing shared request/Ack contracts.
 See [ranked queue API](api-ranked.md) for account-cookie transport, cancellation,
 pairing policy, transactional handoff, persistence and unresolved timeout policy.
-The backend does not emit `MatchFound` until ranked match creation is integrated.
+After commit, each authenticated player receives `MatchFound` with the match ID,
+their ticket ID, side, 10+5 control and opponent nickname/Elo. See
+[ranked delivery and recovery](api-ranked.md#ranked-creation-and-delivery-scrum-212).
+For `PVP_RANKED`, section 6 uses the verified account cookie and Origin instead
+of guest seats. Send `JoinMatch` with the match ID on entry and reconnect.

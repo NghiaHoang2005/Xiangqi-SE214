@@ -74,6 +74,25 @@ function square(value: unknown, field: string): Square {
   return { file, rank };
 }
 
+// A socket can carry both cookies. Only the locked match determines which identity applies.
+type MatchActor = string | { accountId: string; guestId: string | null };
+function guestOf(actor: MatchActor) {
+  return typeof actor === 'string' ? actor : actor.guestId;
+}
+function playerSide(match: Match, actor: MatchActor): Side | null {
+  if (match.mode === 'PVP_RANKED') {
+    if (typeof actor === 'string') return null;
+    return match.redAccountId === actor.accountId
+      ? 'RED'
+      : match.blackAccountId === actor.accountId
+        ? 'BLACK'
+        : null;
+  }
+  const id = guestOf(actor);
+  if (!id) return null;
+  return match.redGuestId === id ? 'RED' : match.blackGuestId === id ? 'BLACK' : null;
+}
+
 @Injectable()
 export class MatchService {
   readonly endEvents = new EventEmitter();
@@ -373,17 +392,16 @@ export class MatchService {
   }
 
   private async withDrawMatch<T>(
-    guestId: string,
+    actor: MatchActor,
     matchId: unknown,
     work: (tx: Prisma.TransactionClient, match: Match, side: Side, now: Date) => Promise<T>,
   ): Promise<T> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     const result = await this.repository.withLockedMatch(matchId, async (tx, match) => {
-      const side =
-        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      const side = playerSide(match, actor);
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
       setVerifiedMatchId(match.matchId);
       if (match.status !== 'IN_PROGRESS') throw new DomainException(ErrorCode.GAME_FINISHED);
@@ -401,9 +419,9 @@ export class MatchService {
     return result.value;
   }
 
-  offerDraw(guestId: string, request: DrawOfferRequest | undefined): Promise<DrawOfferPayload> {
+  offerDraw(actor: MatchActor, request: DrawOfferRequest | undefined): Promise<DrawOfferPayload> {
     return this.withDrawMatch<DrawOfferPayload>(
-      guestId,
+      actor,
       request?.matchId,
       async (tx, match, offeredBy) => {
         const version = request!.version;
@@ -421,11 +439,11 @@ export class MatchService {
   }
 
   answerDraw(
-    guestId: string,
+    actor: MatchActor,
     request: DrawResponseRequest | undefined,
   ): Promise<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }> {
     return this.withDrawMatch<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }>(
-      guestId,
+      actor,
       request?.matchId,
       async (tx, match, side, now) => {
         const { offerId, action } = request!;
@@ -452,16 +470,15 @@ export class MatchService {
     );
   }
 
-  async resign(guestId: string, request: ResignRequest | undefined): Promise<GameEndedPayload> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  async resign(actor: MatchActor, request: ResignRequest | undefined): Promise<GameEndedPayload> {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     if (!Number.isSafeInteger(request.version) || request.version < 0) invalid('version');
 
     const result = await this.repository.withLockedMatch(request.matchId, async (tx, match) => {
-      const side =
-        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      const side = playerSide(match, actor);
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
       setVerifiedMatchId(match.matchId);
       const winner = side === 'RED' ? 'BLACK' : 'RED';
@@ -534,14 +551,14 @@ export class MatchService {
     if (ended) this.publishEnded(ended);
   }
 
-  async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  async getSnapshot(actor: MatchActor, matchId: unknown): Promise<MatchSnapshot> {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     let ended: Match | null = null;
     const snapshot = await this.repository.withLockedMatch(matchId, async (tx, match) => {
-      if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+      if (!playerSide(match, actor)) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
       setVerifiedMatchId(match.matchId);
@@ -554,7 +571,7 @@ export class MatchService {
   }
 
   async resumeMatch(
-    guestId: string,
+    actor: MatchActor,
     request: JoinMatchRequest | undefined,
   ): Promise<{
     snapshot: JoinMatchResult;
@@ -563,7 +580,7 @@ export class MatchService {
     opponentConnection?: ConnectionStatePayload;
   }> {
     const denied = () => new DomainException(ErrorCode.ACCESS_DENIED);
-    if (!guestId) throw denied();
+    if (!actor) throw denied();
     const matchId = request?.matchId;
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
@@ -573,8 +590,7 @@ export class MatchService {
     const result = await this.repository.withLockedMatch(
       matchId,
       async (tx, match) => {
-        const side =
-          match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+        const side = playerSide(match, actor);
         if (!side) throw denied();
         const now = this.clock.now();
         const seat = match.roomId
@@ -582,7 +598,7 @@ export class MatchService {
               where: { roomId_side: { roomId: match.roomId, side } },
             })
           : null;
-        if (match.roomId && seat?.guestId !== guestId) throw denied();
+        if (match.roomId && seat?.guestId !== guestOf(actor)) throw denied();
         setVerifiedMatchId(match.matchId);
         // Validate the cursor before making any persistent change.
         if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
@@ -660,7 +676,11 @@ export class MatchService {
           orderBy: { ply: 'asc' },
         });
         return {
-          snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
+          snapshot: {
+            ...snapshot,
+            ...(match.mode === 'PVP_RANKED' ? { mySide: side } : {}),
+            history: moves.map((move) => this.movePayload(move)),
+          },
           roomId: match.roomId,
           connectionChange,
           opponentConnection,
@@ -678,14 +698,29 @@ export class MatchService {
     now: Date,
     lastMove?: Move | null,
   ): Promise<MatchSnapshot> {
-    const players = await tx.guestSession.findMany({
-      where: {
-        guestId: {
-          in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
-        },
-      },
-      select: { guestId: true, nickname: true },
-    });
+    const ranked = match.mode === 'PVP_RANKED';
+    const accounts = ranked
+      ? await tx.account.findMany({
+          where: {
+            accountId: {
+              in: [match.redAccountId, match.blackAccountId].filter(
+                (id): id is string => id !== null,
+              ),
+            },
+          },
+          select: { accountId: true, nickname: true },
+        })
+      : [];
+    const players = ranked
+      ? []
+      : await tx.guestSession.findMany({
+          where: {
+            guestId: {
+              in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
+            },
+          },
+          select: { guestId: true, nickname: true },
+        });
     const ai =
       match.mode === 'PVE' && match.aiSide && match.aiDifficulty
         ? { side: match.aiSide, difficulty: match.aiDifficulty }
@@ -693,6 +728,13 @@ export class MatchService {
     const player = (side: Side, id: string | null) => {
       if (ai?.side === side)
         return { guestId: `ai:${match.matchId}`, nickname: AI_NAME[ai.difficulty] };
+      if (ranked) {
+        const accountId = side === 'RED' ? match.redAccountId : match.blackAccountId;
+        const account = accounts.find((entry) => entry.accountId === accountId);
+        if (!account) throw new Error('Match is missing an account');
+        // The shared MatchPlayer field is an opaque display key, never a credential.
+        return { guestId: `ranked:${match.matchId}:${side}`, nickname: account.nickname };
+      }
       const found = players.find((entry) => entry.guestId === id);
       if (!found) throw new Error('Match is missing a player');
       return found;
@@ -738,9 +780,9 @@ export class MatchService {
     };
   }
 
-  /** The gateway supplies the authenticated guest, never an identity from the request body. */
-  async submitMove(guestId: string, request: SubmitMoveRequest | undefined) {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  /** The gateway supplies the authenticated player, never an identity from the request body. */
+  async submitMove(actor: MatchActor, request: SubmitMoveRequest | undefined) {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
@@ -752,10 +794,17 @@ export class MatchService {
     const result = await this.repository.commitMove(
       request.matchId,
       request.version,
-      { moveId: request.moveId, guestId, actorType: 'HUMAN', from, to },
-      (match, now) => this.decide(match, guestId, from, to, now),
+      {
+        moveId: request.moveId,
+        guestId: guestOf(actor),
+        accountId: typeof actor === 'string' ? undefined : actor.accountId,
+        actorType: 'HUMAN',
+        from,
+        to,
+      },
+      (match, now) => this.decide(match, actor, from, to, now),
       (match) => {
-        if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+        if (!playerSide(match, actor)) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
         setVerifiedMatchId(match.matchId);
@@ -834,12 +883,14 @@ export class MatchService {
 
   private decide(
     match: Match,
-    guestId: string | null,
+    actor: MatchActor | null,
     from: Square,
     to: Square,
     now: Date,
   ): MoveDecision {
-    const side = guestId === null ? match.aiSide : match.redGuestId === guestId ? 'RED' : 'BLACK';
+    // A null actor means the engine is moving for the match's AI side.
+    const side = actor === null ? match.aiSide : playerSide(match, actor);
+    if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (match.turn !== side) return { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN };
     const position = match.snapshot as unknown as Position;
     if (position.turn !== match.turn) throw new Error('Stored position turn does not match match');

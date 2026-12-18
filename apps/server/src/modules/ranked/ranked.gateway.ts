@@ -13,7 +13,8 @@ import {
 import type { Socket } from 'socket.io';
 import { DomainException } from '../../common/domain.exception';
 import { runHandler } from '../../gateway/run-handler';
-import { ACCESS_COOKIE, AccountTokens, accountCookie } from '../auth/account-tokens';
+import { RankedMatch } from './ranked.match';
+import { AccountTokens } from '../auth/account-tokens';
 import { RankedService } from './ranked.service';
 
 @WebSocketGateway({
@@ -24,15 +25,16 @@ import { RankedService } from './ranked.service';
 export class RankedGateway {
   constructor(
     private readonly ranked: RankedService,
+    private readonly matches: RankedMatch,
     private readonly tokens: AccountTokens,
   ) {}
 
+  handleConnection(client: Socket) {
+    this.matches.track(client);
+  }
+
   private account(client: Socket): string {
-    // Cookie identity is never taken from handshake.auth or event payloads.
-    const origin = process.env.ACCOUNT_ORIGIN;
-    if (!origin || client.handshake.headers.origin !== origin)
-      throw new DomainException(ErrorCode.ACCESS_DENIED, undefined, 401);
-    const id = this.tokens.verify(accountCookie(client.handshake.headers.cookie, ACCESS_COOKIE));
+    const id = this.tokens.socketAccount(client.handshake.headers);
     if (!id) throw new DomainException(ErrorCode.ACCESS_DENIED, undefined, 401);
     return id;
   }

@@ -31,6 +31,7 @@ export interface MoveSubmission {
   actorType: ActorType;
   /** Null for AI moves. */
   guestId: string | null;
+  accountId?: string;
   from: Square;
   to: Square;
 }
@@ -258,12 +259,15 @@ export class MatchRepository {
     return this.withLockedMatch(matchId, async (tx, match) => {
       // Authorization also applies to retries and rejections, before exposing stored state.
       authorize?.(match);
+      const guestId = match.mode === 'PVP_RANKED' ? null : submission.guestId;
+      const accountId = match.mode === 'PVP_RANKED' ? submission.accountId : null;
       const existing = await tx.move.findUnique({
         where: { matchId_moveId: { matchId, moveId: submission.moveId } },
       });
       if (existing) {
         const same =
-          existing.guestId === submission.guestId &&
+          existing.guestId === guestId &&
+          (existing.accountId ?? null) === (accountId ?? null) &&
           sameSquare(existing.fromSquare, submission.from) &&
           sameSquare(existing.toSquare, submission.to);
         // A reused moveId for another move is a client bug, not a retry.
@@ -326,7 +330,8 @@ export class MatchRepository {
           ply: (last?.ply ?? 0) + 1,
           moveId: submission.moveId,
           actorType: submission.actorType,
-          guestId: submission.guestId,
+          guestId,
+          accountId,
           fromSquare: { file: submission.from.file, rank: submission.from.rank },
           toSquare: { file: submission.to.file, rank: submission.to.rank },
           capture: decision.capture ? { ...decision.capture } : undefined,

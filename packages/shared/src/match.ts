@@ -26,6 +26,8 @@ export interface JoinMatchRequest extends RequestEnvelope {
 
 /** Additive snapshot response: existing callers can keep reading snapshot fields. */
 export interface JoinMatchResult extends MatchSnapshot {
+  /** Ranked seat of the authenticated caller, returned only in the private Ack. */
+  mySide?: Side;
   history: MoveAcceptedPayload[];
 }
 

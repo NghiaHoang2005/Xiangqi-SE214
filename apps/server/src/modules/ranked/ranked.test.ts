@@ -2,6 +2,11 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import type { RankedQueueTicket } from '@prisma/client';
 import { eloWindowAt } from '@xiangqi/shared';
 import { compatible, RankedService } from './ranked.service';
+import { RankedMatch } from './ranked.match';
+import type { Prisma } from '@prisma/client';
+import { ClockService } from '../clock/clock.service';
+import type { AccountTokens } from '../auth/account-tokens';
+import type { PrismaService } from '../../database/prisma.service';
 import { RankedScheduler } from './ranked.scheduler';
 
 const now = new Date('2026-12-18T00:00:00Z');
@@ -16,6 +21,22 @@ const ticket = (accountId: string, elo = 1200, wait = 0): RankedQueueTicket => (
 });
 afterEach(() => vi.useRealTimers());
 describe('ranked policy', () => {
+  it.each([true, false])('assigns both seats with firstIsRed=%s', async (first) => {
+    const clock = new ClockService();
+    vi.spyOn(clock, 'now').mockReturnValue(now);
+    const ranked = new RankedMatch(clock, {} as PrismaService, {} as AccountTokens);
+    vi.spyOn(ranked, 'firstIsRed').mockReturnValue(first);
+    const create = vi.fn().mockResolvedValue({ matchId: 'id' });
+    const tx = { match: { create } } as unknown as Prisma.TransactionClient;
+    expect(await ranked.createMatch(tx, [ticket('a'), ticket('b')])).toBe('id');
+    expect(create.mock.calls[0][0].data).toMatchObject({
+      redAccountId: first ? 'a' : 'b',
+      blackAccountId: first ? 'b' : 'a',
+    });
+    await expect(ranked.createMatch(tx, [ticket('a'), ticket('a')])).rejects.toThrow();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     [0, 200],
     [9.999, 200],
