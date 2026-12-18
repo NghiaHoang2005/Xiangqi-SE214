@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createInitialPosition, toFen } from '@xiangqi/rules';
+import { initialPvp } from '../match/initial-pvp';
+import { toFen } from '@xiangqi/rules';
 import {
   ErrorCode,
   JOIN_CODE_ALPHABET,
@@ -332,10 +333,7 @@ export class RoomService {
     if (!host) throw new Error('Room is missing its host seat');
     const nextSide = host.side === 'RED' ? 'BLACK' : 'RED';
     const timeControl = timeControlView(room.timeControl);
-    const startMs = timeControl.initialMinutes * 60_000;
-    const clocks = { redMs: startMs, blackMs: startMs };
-    const position = createInitialPosition();
-
+    const { position, clocks, data } = initialPvp(timeControl, now);
     await tx.roomSeat.create({ data: { roomId, side: nextSide, guestId } });
     const match = await tx.match.create({
       data: {
@@ -343,13 +341,7 @@ export class RoomService {
         roomId,
         redGuestId: nextSide === 'RED' ? guestId : host.guestId,
         blackGuestId: nextSide === 'BLACK' ? guestId : host.guestId,
-        timeControl: { ...timeControl },
-        turn: position.turn,
-        snapshot: {
-          board: position.board.map((piece) => (piece ? { ...piece } : null)),
-          turn: position.turn,
-        },
-        clocks: { ...clocks, turnStartedAt: now.toISOString() },
+        ...data,
       },
       select: { matchId: true, version: true, turn: true },
     });

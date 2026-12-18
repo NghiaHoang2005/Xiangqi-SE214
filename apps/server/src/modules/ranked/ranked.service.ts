@@ -8,6 +8,7 @@ import { AccountClock } from '../auth/account-tokens';
 export const RANKED_MATCH_CONSUMER = Symbol('RANKED_MATCH_CONSUMER');
 /** DB work only. No network, timers or publication inside this callback. */
 export interface RankedMatchConsumer {
+  afterCommit?(matchId: string): Promise<void>;
   createMatch(
     tx: Prisma.TransactionClient,
     pair: readonly [RankedQueueTicket, RankedQueueTicket],
@@ -129,7 +130,10 @@ export class RankedService {
       take: 32,
     });
     this.cursor = anchors.length === 32 ? anchors[anchors.length - 1] : undefined;
-    for (const anchor of anchors) await this.matchAnchor(anchor.ticketId);
+    for (const anchor of anchors) {
+      const id = await this.matchAnchor(anchor.ticketId);
+      if (id) await this.consumer.afterCommit?.(id);
+    }
   }
 
   /** Public to allow controlled transaction/concurrency tests and future worker invocation. */

@@ -58,7 +58,7 @@ returning NOT_FOUND; that expiry is committed. Join expires the account's overdu
 ticket before attempting admission.
 
 Only the requesting socket receives an Ack. There is no queue broadcast, extra
-state event, fake game or MatchFound publication. Other tabs recover via duplicate
+queue state event or provisional game. Other tabs recover via duplicate
 join and cancel-without-ID. Disconnect does not cancel a persisted ticket; the
 existing lobby attempts cancellation on unmount, but crash/offline delivery is not
 guaranteed. A reconnect or restart never silently resets queuedAt or consumes tickets.
@@ -97,15 +97,15 @@ explicit unresolved product/SRS decision, not a completed timeout policy. An
 existing non-null deadline is honored by join, cancel, expiry sweep and pairing,
 including equality at the deadline. Reaching ±400 does not expire a ticket.
 
-## Transaction handoff for SCRUM-212
+## Ranked creation and delivery (SCRUM-212)
 
-`RANKED_MATCH_CONSUMER` is an optional Nest token. To connect production creation,
-provide it in `RankedModule` (or import a module exporting it into that module),
-implementing `RankedMatchConsumer.createMatch(tx, [ticketA,ticketB])`.
-The callback must use **only the supplied transaction client** to create the real
-ranked match and return its UUID. It must not mutate tickets, publish events, wait
-on timers or perform network calls. Match creation, side assignment, clocks and
-publication belong to SCRUM-212, not this implementation.
+RankedModule binds RANKED_MATCH_CONSUMER to RankedMatch. Under the existing
+locks, createMatch uses the supplied Prisma transaction client and crypto.randomInt(2)
+to assign the two different accounts to RED and BLACK with equal probability.
+The match starts IN_PROGRESS in PVP_RANKED mode with no guest seats or room.
+It shares the private PVP initial position and clock initialization. Red moves
+first. Both sides start with 600000 ms and ClockService adds 5000 ms after a
+legal move using RANKED_TIME_CONTROL. Time runs from creation even if offline.
 
 `matchAnchor` uses a PostgreSQL transaction advisory lock (`208,1`) to serialize
 selectors across processes, without relying on a process mutex. It then locks both
@@ -125,15 +125,55 @@ the matchmaker recheck prevents creation. If matching wins, cancellation returns
 NOT_FOUND and expiry cannot turn MATCHED into TIMED_OUT. A deadline crossed during
 the consumer callback rolls back creation; a later sweep persists timeout.
 
-With no consumer registered (current production configuration), pairing does not
-run and never marks tickets MATCHED. Expiry still runs. Test consumers create only
-controlled fixture matches in a separately named PostgreSQL test database.
+Only after matchAnchor commits does sweep invoke afterCommit. It reads the
+linked MATCHED tickets and sends each account its own MatchFound payload.
 
-SCRUM-212 must add post-commit, account-scoped MatchFound delivery: `matchAnchor`
-resolves with matchId only after transaction commit. The current sweep discards
-that result and publishes nothing; SCRUM-212 must wire the committed result to
-its publisher and define delivery/recovery for disconnected clients. This is not
-a production ranked end-to-end flow. No durable outbox/delivery guarantee is added.
+```ts
+{
+  matchId: string;
+  ticketId: string; // recipient's ticket
+  timeControl: {
+    initialMinutes: 10;
+    incrementSeconds: 5;
+  }
+  mySide: 'RED' | 'BLACK';
+  opponent: {
+    nickname: string | null;
+    elo: number;
+  }
+}
+```
+
+Nickname comes from the opponent's account at publication and Elo from their
+queue ticket. Every connected tab on this server with the matching verified
+access cookie and Origin receives the event, including tabs that did not queue.
+The server rechecks credentials before delivery and on each match command.
+Only the account occupying the corresponding seat can act. When both cookies
+are present, match mode determines which identity applies under the match lock.
+Guest PVP and AI continue to use guest identity. Ranked moves store accountId
+and retries must belong to that same account.
+
+Use JoinMatch with matchId to subscribe and receive the authoritative snapshot.
+The legacy players[side].guestId string is an opaque ranked:<matchId>:<side>
+display key. No guest session is created.
+
+`MatchFound.mySide` identifies the recipient's seat when pairing succeeds.
+On entry, reload or reconnect, use `JoinMatch` with the known match ID.
+The server derives `JoinMatchResult.mySide` from the authenticated account and
+the locked match for each caller, even with `afterPly` or a finished match.
+Ranked clients should use this Ack field for orientation and move controls
+instead of comparing guest IDs. Keep the seat across shared updates until
+the next successful join for that match. Only the private Ack carries this
+personalization alongside the snapshot. It never changes the state hash.
+SubmitMove, draw commands, Resign, timeout and match broadcasts use the existing
+game service. Subscription lasts until disconnect. There is no room presence
+grace period for roomless matches. After reconnect (refresh access first if
+expired), repeat JoinMatch with the known matchId and optional afterPly.
+
+Delivery is best effort within the scheduler's process. Rollback never publishes.
+A failed publish leaves the match and tickets committed and ineligible for
+another pairing. There is no event replay, cross-process fanout or automatic
+match lookup for a client that missed MatchFound and has no matchId.
 
 ## Verification
 

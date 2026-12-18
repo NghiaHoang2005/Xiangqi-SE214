@@ -26,6 +26,12 @@ export class AccountTokens {
     return key;
   }
 
+  socketAccount(headers: { origin?: string; cookie?: string }): string | null {
+    const origin = process.env.ACCOUNT_ORIGIN;
+    if (!origin || headers.origin !== origin) return null;
+    return this.verify(accountCookie(headers.cookie, ACCESS_COOKIE));
+  }
+
   sign(accountId: string): string {
     const iat = Math.floor(this.clock.now().getTime() / 1000);
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');

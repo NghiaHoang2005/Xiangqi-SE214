@@ -1,6 +1,6 @@
 import { resolveRequestId, REQUEST_ID_HEADER } from '../common/request-id';
 import { errorDiagnostic, logContext, StructuredLogger } from '../common/structured-logger';
-import { type OnModuleDestroy } from '@nestjs/common';
+import { Optional, type OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -38,6 +38,7 @@ import {
   type GameEndedPayload,
 } from '@xiangqi/shared';
 import type { Server, Socket } from 'socket.io';
+import { AccountTokens } from '../modules/auth/account-tokens';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
 import type { MatchEnd } from '../modules/match/match.repository';
@@ -104,6 +105,7 @@ export class GameGateway
     private readonly rooms: RoomService,
     private readonly matches: MatchService,
     private readonly clockScheduler: ClockScheduler,
+    @Optional() private readonly tokens?: AccountTokens,
   ) {}
 
   afterInit(server: Server): void {
@@ -303,10 +305,10 @@ export class GameGateway
   ): Promise<Ack<JoinMatchResult>> {
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
-        const guest = await this.authenticateGuest(client);
+        const actor = await this.matchActor(client);
         return this.inMatchOrder(payload?.matchId, async () => {
           const { snapshot, roomId, connectionChange, opponentConnection } =
-            await this.matches.resumeMatch(guest.guestId, payload);
+            await this.matches.resumeMatch(actor, payload);
           await client.join(`match:${snapshot.matchId}`);
           if (roomId) {
             this.trackRoom(client, roomId);
@@ -314,7 +316,12 @@ export class GameGateway
           }
           if (connectionChange && roomId) {
             const players = Object.values(snapshot.players).map((player) => player.guestId);
-            this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
+            this.notifyOpponents(
+              roomId,
+              typeof actor === 'string' ? actor : actor.guestId!,
+              players,
+              connectionChange,
+            );
           }
           // Live ConnectionState events missed while offline are not replayed, so the
           // rejoining socket gets the opponent's current state; it arrives before the Ack.
@@ -342,9 +349,9 @@ export class GameGateway
     @MessageBody() payload: SubmitMoveRequest | undefined,
   ): Promise<Ack<MoveAcceptedPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const result = await this.matches.submitMove(guest.guestId, payload);
+        const result = await this.matches.submitMove(actor, payload);
         if (!result.replayed) {
           try {
             this.server
@@ -371,8 +378,8 @@ export class GameGateway
     @MessageBody() payload: ResignRequest | undefined,
   ): Promise<Ack<GameEndedPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(guest.guestId, payload));
+      const actor = await this.matchActor(client);
+      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(actor, payload));
     });
   }
 
@@ -382,9 +389,9 @@ export class GameGateway
     @MessageBody() payload: DrawOfferRequest | undefined,
   ): Promise<Ack<DrawOfferPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const offer = await this.matches.offerDraw(guest.guestId, payload);
+        const offer = await this.matches.offerDraw(actor, payload);
         this.publishDrawOffer(offer);
         return offer;
       });
@@ -397,9 +404,9 @@ export class GameGateway
     @MessageBody() payload: DrawResponseRequest | undefined,
   ): Promise<Ack<DrawOfferPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const { offer, ended } = await this.matches.answerDraw(guest.guestId, payload);
+        const { offer, ended } = await this.matches.answerDraw(actor, payload);
         this.publishDrawOffer(offer);
         if (ended) this.publishEnded(ended);
         return offer;
@@ -452,6 +459,17 @@ export class GameGateway
     } finally {
       if (this.matchOperations.get(key) === operation) this.matchOperations.delete(key);
     }
+  }
+
+  private async matchActor(client: Socket) {
+    const accountId = this.tokens?.socketAccount(client.handshake.headers);
+    if (!accountId) return (await this.authenticateGuest(client)).guestId;
+    const guest = client.data.guestId
+      ? await this.guestSessions.authenticate(
+          readGuestSessionToken(client.handshake.headers.cookie),
+        )
+      : null;
+    return { accountId, guestId: guest?.guestId ?? null };
   }
 
   private authenticateGuest(client: Socket): Promise<GuestSessionView> {
