@@ -51,6 +51,8 @@ docker compose up --build
 
 Web: http://localhost:8080 · API: http://localhost:3000/api/health
 
+For a temporary public HTTPS demo, follow the [Cloudflare Quick Tunnel guide](docs/deployment.md).
+
 ### Operational probes
 
 Both probes are public `GET` endpoints under the global `/api` prefix:
