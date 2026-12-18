@@ -33,6 +33,7 @@ it('orders scheduler commit and GameEnded after a pending MoveAccepted and befor
     {} as RoomService,
     {
       endEvents,
+      onModuleDestroy: vi.fn(),
       submitMove,
       checkTimeout,
       resumeMatch: async () => ({ snapshot: await getSnapshot(), roomId: null }),

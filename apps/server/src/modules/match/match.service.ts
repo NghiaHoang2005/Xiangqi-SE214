@@ -39,6 +39,8 @@ import {
   type DrawResponseRequest,
   type Side,
   type SubmitMoveRequest,
+  ServerEvent,
+  type ServerEventPayloads,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import {
@@ -76,6 +78,162 @@ function square(value: unknown, field: string): Square {
 export class MatchService {
   readonly endEvents = new EventEmitter();
   private readonly logger = new StructuredLogger(MatchService.name);
+  private readonly aiTurns = new Map<string, Promise<void>>();
+  private aiClosed = false;
+
+  async onModuleDestroy(): Promise<void> {
+    this.aiClosed = true;
+    await this.ai?.onModuleDestroy();
+    await Promise.allSettled(this.aiTurns.values());
+  }
+
+  /** Called outside the publication queue; only short read/commit phases enter it. */
+  startAITurn(
+    matchId: string,
+    version: number,
+    ordered: <T>(work: () => Promise<T>) => Promise<T>,
+    publish: <K extends keyof ServerEventPayloads>(
+      event: K,
+      payload: ServerEventPayloads[K],
+    ) => void,
+  ): Promise<void> {
+    const key = matchId.toLowerCase();
+    if (this.aiClosed) return Promise.resolve();
+    const active = this.aiTurns.get(key);
+    if (active) return active;
+    const operation = this.runAITurn(matchId, version, ordered, publish)
+      .catch(() =>
+        this.logger.warn('AI_ORCHESTRATION_FAILED', { matchId, reasonCode: 'AI_UNAVAILABLE' }),
+      )
+      .finally(() => {
+        if (this.aiTurns.get(key) === operation) this.aiTurns.delete(key);
+      });
+    this.aiTurns.set(key, operation);
+    return operation;
+  }
+
+  private async runAITurn(
+    matchId: string,
+    version: number,
+    ordered: <T>(work: () => Promise<T>) => Promise<T>,
+    publish: <K extends keyof ServerEventPayloads>(
+      event: K,
+      payload: ServerEventPayloads[K],
+    ) => void,
+  ): Promise<void> {
+    // Delivery is independent of search/commit: never retry persistence after an emit error.
+    const emit: typeof publish = (event, payload) => {
+      try {
+        publish(event, payload);
+      } catch {
+        this.logger.warn('DELIVERY_FAILED', { matchId, reasonCode: 'DELIVERY_FAILED' });
+      }
+    };
+    const current = () =>
+      this.repository.withLockedMatch(matchId, async (tx, match) => {
+        if (
+          this.aiClosed ||
+          match.mode !== 'PVE' ||
+          match.status !== 'IN_PROGRESS' ||
+          match.version !== version ||
+          !match.aiSide ||
+          !match.aiDifficulty ||
+          match.turn !== match.aiSide
+        )
+          return null;
+        const ended = await this.repository.timeoutLocked(tx, match, this.clock.now());
+        return { match, ended };
+      });
+    const read = async () => {
+      const result = await current();
+      if (result?.ended) {
+        this.publishEnded(result.ended);
+        return null;
+      }
+      return result?.match ?? null;
+    };
+    for (const attempt of [1, 2] as const) {
+      const match = await ordered(async () => {
+        const match = await read();
+        if (match)
+          emit(ServerEvent.AIThinking, {
+            matchId,
+            version,
+            side: match.aiSide!,
+            attempt,
+            startedAt: this.clock.now().toISOString(),
+          });
+        return match;
+      });
+      if (!match) return;
+      let move;
+      try {
+        // No DB transaction or gateway publication queue is held across this await.
+        move = (
+          await this.ai?.chooseMove(match.snapshot as unknown as Position, match.aiDifficulty!)
+        )?.move;
+        if (!move) throw new Error('AI_INVALID_RESULT');
+        square(move.from, 'from');
+        square(move.to, 'to');
+        // A malformed/illegal search result is recoverable; re-check again under commit lock.
+        if (this.decide(match, null, move.from, move.to, this.clock.now()).kind !== 'accept')
+          throw new Error('AI_ILLEGAL_RESULT');
+      } catch {
+        if (attempt === 1) continue;
+        await ordered(async () => {
+          const latest = await read();
+          if (latest)
+            emit(ServerEvent.AIError, {
+              matchId,
+              version,
+              side: latest.aiSide!,
+              retryable: true,
+              reasonCode: ErrorCode.AI_UNAVAILABLE,
+            });
+        });
+        return;
+      }
+      await ordered(async () => {
+        if (this.aiClosed) return;
+        // Do not retry this call: a transport failure may hide a successful transaction.
+        const result = await this.repository.commitMove(
+          matchId,
+          version,
+          { moveId: randomUUID(), actorType: 'AI', guestId: null, from: move.from, to: move.to },
+          (latest, now) =>
+            latest.mode === 'PVE' && latest.aiSide === match.aiSide && latest.turn === match.aiSide
+              ? this.decide(latest, null, move.from, move.to, now)
+              : { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN },
+          undefined,
+          undefined,
+          true,
+        );
+        if (result.status === 'rejected') {
+          if (result.timedOut || result.finalized) this.publishEnded(result.match);
+          return;
+        }
+        if (result.replayed) return;
+        emit(ServerEvent.MoveAccepted, this.movePayload(result.move));
+        const ended = this.gameEnded(result.match);
+        if (ended) emit(ServerEvent.GameEnded, ended);
+      }).catch(async () => {
+        this.logger.warn('AI_COMMIT_UNCERTAIN', { matchId, diagnostic: 'database' });
+        // Read only: never re-submit an ambiguously committed transaction.
+        await ordered(async () => {
+          const latest = await read();
+          if (latest)
+            emit(ServerEvent.AIError, {
+              matchId,
+              version,
+              side: latest.aiSide!,
+              retryable: true,
+              reasonCode: ErrorCode.AI_UNAVAILABLE,
+            });
+        });
+      });
+      return;
+    }
+  }
 
   constructor(
     private readonly repository: MatchRepository,
@@ -623,6 +781,12 @@ export class MatchService {
       payload,
       replayed: result.replayed,
       ended,
+      ...(!result.replayed &&
+      result.match.mode === 'PVE' &&
+      result.match.status === 'IN_PROGRESS' &&
+      result.match.turn === result.match.aiSide
+        ? { aiTurn: { matchId: result.match.matchId, version: result.match.version } }
+        : {}),
       ...(result.expiredOffer ? { expiredOffer: result.expiredOffer } : {}),
     };
   }
@@ -668,8 +832,14 @@ export class MatchService {
     };
   }
 
-  private decide(match: Match, guestId: string, from: Square, to: Square, now: Date): MoveDecision {
-    const side = match.redGuestId === guestId ? 'RED' : 'BLACK';
+  private decide(
+    match: Match,
+    guestId: string | null,
+    from: Square,
+    to: Square,
+    now: Date,
+  ): MoveDecision {
+    const side = guestId === null ? match.aiSide : match.redGuestId === guestId ? 'RED' : 'BLACK';
     if (match.turn !== side) return { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN };
     const position = match.snapshot as unknown as Position;
     if (position.turn !== match.turn) throw new Error('Stored position turn does not match match');
