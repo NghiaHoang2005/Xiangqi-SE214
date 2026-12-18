@@ -1,8 +1,7 @@
 import { Link } from 'react-router-dom';
 import { paths } from '../routes';
-import { PlaceholderPage } from './PlaceholderPage';
 
-// UI text is Vietnamese (FR-25). Each placeholder names the story that replaces it.
+// UI text is Vietnamese (FR-25).
 
 export { HomePage } from './HomePage';
 export { CreateRoomPage } from './CreateRoomPage';
@@ -19,13 +18,7 @@ export { LoginPage } from './auth/LoginPage';
 export { ResetPasswordPage } from './auth/ResetPasswordPage';
 export { RankedPage } from './RankedPage';
 
-export const LeaderboardPage = () => (
-  <PlaceholderPage
-    title="Bảng xếp hạng"
-    description="Thứ hạng, nickname, Elo và số trận."
-    story="US-44"
-  />
-);
+export { LeaderboardPage } from './leaderboard/LeaderboardPage';
 
 export const NotFoundPage = () => (
   <section className="page">
