@@ -58,7 +58,10 @@ async function start(trusted = '127.0.0.1/32,::1/128') {
           matchIdForRoom: vi.fn().mockResolvedValue(null),
         },
       },
-      { provide: MatchService, useValue: { endEvents: new EventEmitter() } },
+      {
+        provide: MatchService,
+        useValue: { endEvents: new EventEmitter(), onModuleDestroy: vi.fn() },
+      },
       { provide: ClockScheduler, useValue: { start: vi.fn(), onModuleDestroy: vi.fn() } },
     ],
   }).compile();

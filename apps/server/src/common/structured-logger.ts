@@ -34,6 +34,8 @@ const messages = {
   STARTUP_FAILED: 'Server startup failed',
   FRAMEWORK_EVENT: 'Framework event',
   RATING_SETTLEMENT_SKIPPED: 'Ranked match ended without a rating settlement',
+  AI_ORCHESTRATION_FAILED: 'AI orchestration failed',
+  AI_COMMIT_UNCERTAIN: 'AI commit outcome requires reconciliation',
 } as const;
 type Event = keyof typeof messages;
 const contexts = new Set([

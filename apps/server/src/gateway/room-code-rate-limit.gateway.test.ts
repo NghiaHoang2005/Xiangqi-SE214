@@ -25,7 +25,7 @@ function setup() {
   const gateway = new GameGateway(
     { require: requireGuest } as unknown as GuestSessionService,
     { join, expireWaitingRooms: vi.fn().mockResolvedValue([]) } as unknown as RoomService,
-    { resumeMatch, endEvents } as unknown as MatchService,
+    { resumeMatch, endEvents, onModuleDestroy: vi.fn() } as unknown as MatchService,
     { start: vi.fn(), onModuleDestroy: vi.fn() } as unknown as ClockScheduler,
   );
   return { gateway, join, resumeMatch, requireGuest };
