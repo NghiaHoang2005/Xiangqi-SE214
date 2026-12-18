@@ -491,3 +491,10 @@ No transition event is emitted for repeated resume or a finished match.
 The deadline is enforced by JoinMatch; connection tracking itself performs no scheduler,
 forfeit, clock pause, move or result mutation. Finished matches emit no disconnect event.
 Multi-process presence would require shared socket membership and serialization before scaling.
+
+## Ranked queue
+
+`JoinRankedQueue` and `CancelRankedQueue` use the existing shared request/Ack contracts.
+See [ranked queue API](api-ranked.md) for account-cookie transport, cancellation,
+pairing policy, transactional handoff, persistence and unresolved timeout policy.
+The backend does not emit `MatchFound` until ranked match creation is integrated.

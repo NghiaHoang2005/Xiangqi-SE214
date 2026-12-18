@@ -24,6 +24,7 @@ const messages = {
   DISCONNECT_CHECK_FAILED: 'Disconnect forfeit check failed',
   CLOCK_CHECK_FAILED: 'Clock timeout check failed',
   CLOCK_SWEEP_FAILED: 'Clock timeout sweep failed',
+  RANKED_SWEEP_FAILED: 'Ranked queue sweep failed',
   CLOCK_ROW_INVALID: 'Clock timeout pre-filter skipped',
   ROOM_DISCONNECT_FAILED: 'Room disconnect update failed',
   ROOM_EXPIRY_FAILED: 'Waiting room expiry check failed',
@@ -45,6 +46,7 @@ const contexts = new Set([
   'MatchService',
   'ClockScheduler',
   'RatingSettlement',
+  'Ranked',
   'Bootstrap',
   'Nest',
 ]);

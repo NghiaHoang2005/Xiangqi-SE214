@@ -58,8 +58,11 @@ export class AccountLoginController {
 
   private setCookies(res: Response, result: Awaited<ReturnType<AccountLoginService['login']>>) {
     const options = this.options();
+    // Remove the legacy narrow cookie before issuing the Socket.IO-visible access cookie.
+    res.clearCookie(ACCESS_COOKIE, options);
     res.cookie(ACCESS_COOKIE, result.access, {
       ...options,
+      path: '/',
       maxAge: ACCOUNT_ACCESS_TTL_SECONDS * 1000,
     });
     res.cookie(REFRESH_COOKIE, result.refresh, {
@@ -124,6 +127,7 @@ export class AccountLoginController {
     } catch (error) {
       if (error instanceof DomainException && error.status === 401) {
         res.clearCookie(ACCESS_COOKIE, options);
+        res.clearCookie(ACCESS_COOKIE, { ...options, path: '/' });
         res.clearCookie(REFRESH_COOKIE, options);
       }
       throw error;

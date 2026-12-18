@@ -17,6 +17,6 @@ import { GuestSessionService } from './guest-session.service';
     AccountClock,
     AccountTokens,
   ],
-  exports: [GuestSessionService, AccountTokens],
+  exports: [GuestSessionService, AccountTokens, AccountClock],
 })
 export class AuthModule {}
