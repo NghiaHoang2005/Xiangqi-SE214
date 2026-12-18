@@ -6,6 +6,7 @@ import type {
   RegisterRequest,
 } from '@xiangqi/shared';
 import { apiFetch } from '../lib/api';
+import { ApiRequestError } from '../lib/errors';
 import { isMockEnabled } from './index';
 
 /**
@@ -27,12 +28,94 @@ export interface AccountService {
 const post = <T>(path: string, body: unknown) =>
   apiFetch<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
+let recovery: Promise<AccountView | null> | null = null;
+let pendingLogin: Promise<AccountView> | null = null;
+let generation = 0;
+
+function invalidateRecovery(): void {
+  generation++;
+  recovery = null;
+}
+
+const coordinationError = (message: string) =>
+  new ApiRequestError({ code: 'INTERNAL_ERROR', message });
+
+/** Hold exclusion until the response (including Set-Cookie and JSON) has been consumed. */
+async function withCookieLock<T>(operation: () => Promise<T>, requireLock: boolean): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return await navigator.locks.request('xiangqi-account-refresh', operation);
+  }
+  if (requireLock) {
+    return Promise.reject(coordinationError('Session recovery requires browser coordination'));
+  }
+  // Refresh is disabled without Web Locks; ordinary login remains available.
+  return operation();
+}
+
+function login(body: LoginRequest): Promise<AccountView> {
+  // One accepted login per tab prevents competing consumers from applying older login results.
+  if (pendingLogin) {
+    return Promise.reject(coordinationError('Another login is already in progress'));
+  }
+  invalidateRecovery();
+  const operation = withCookieLock(() => post<AccountView>('/auth/login', body), false).finally(
+    () => {
+      invalidateRecovery();
+      if (pendingLogin === operation) pendingLogin = null;
+    },
+  );
+  pendingLogin = operation;
+  return operation;
+}
+
+async function restoreAccount(): Promise<AccountView | null> {
+  const account = await apiFetch<AccountView | null>('/auth/me');
+  if (account) return account;
+  // The callback does not acquire another lock: Web Locks are not reentrant.
+  return withCookieLock(async () => {
+    // Another tab may have refreshed while this tab waited for the origin-wide lock.
+    const restored = await apiFetch<AccountView | null>('/auth/me');
+    if (restored) return restored;
+    try {
+      return await post<AccountView>('/auth/refresh', {});
+    } catch (error) {
+      if (
+        error instanceof ApiRequestError &&
+        error.status === 401 &&
+        error.error.code === 'ACCESS_DENIED'
+      )
+        return null;
+      // Network/configuration failures are not evidence of logout. Do not retry.
+      throw error;
+    }
+  }, true);
+}
+
+function me(): Promise<AccountView | null> {
+  if (recovery) return recovery;
+  const operation = (async () => {
+    // A caller arriving during login must read the resulting session, even if login fails.
+    if (pendingLogin) await pendingLogin.catch(() => {});
+    const version = generation;
+    const account = await restoreAccount();
+    if (version !== generation) {
+      throw coordinationError('Session restoration was superseded by login');
+    }
+    return account;
+  })().finally(() => {
+    // A stale completion must not clear a newer generation's single-flight promise.
+    if (recovery === operation) recovery = null;
+  });
+  recovery = operation;
+  return recovery;
+}
+
 const realAccount: AccountService = {
   register: (body) => post('/auth/register', body),
-  login: (body) => post('/auth/login', body),
+  login,
   requestPasswordReset: (body) => post('/auth/password-reset', body),
   confirmPasswordReset: (body) => post('/auth/password-reset/confirm', body),
-  me: () => apiFetch<AccountView | null>('/auth/me'),
+  me,
   logout: () => post('/auth/logout', {}),
 };
 
