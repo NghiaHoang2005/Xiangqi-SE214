@@ -4,6 +4,7 @@ import { argon2Verify } from 'hash-wasm';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
+import { LoginRateLimiter } from './login-rate-limiter';
 import { AccountClock, AccountTokens } from './account-tokens';
 
 const DUMMY_HASH =
@@ -24,26 +25,37 @@ export class AccountLoginService {
     private readonly db: PrismaService,
     private readonly tokens: AccountTokens,
     private readonly clock: AccountClock,
+    private readonly limiter: LoginRateLimiter,
   ) {}
 
-  /** SCRUM-202: check lockout before this lookup/verify; record the result for normalized email here. */
-  async login(emailNormalized: string, password: string, remember: boolean) {
-    const account = await this.db.account.findUnique({ where: { emailNormalized } });
-    const valid = await argon2Verify({ password, hash: account?.passwordHash ?? DUMMY_HASH });
-    // SCRUM-202 must count both unknown emails and wrong passwords, and clear on success.
-    if (!valid || !account) throw denied();
-    const access = this.tokens.sign(account.accountId);
-    const refresh = newRefresh(remember);
-    const expiresAt = new Date(this.clock.now().getTime() + ACCOUNT_REFRESH_TTL_MS);
-    await this.db.authToken.create({
-      data: {
-        accountId: account.accountId,
-        familyId: randomUUID(),
-        tokenHash: refreshHash(refresh),
-        expiresAt,
-      },
-    });
-    return { account: view(account), access, refresh, expiresAt, remember };
+  async login(emailNormalized: string, password: string, remember: boolean, ip: string) {
+    const keys = [`account:${emailNormalized}`, `ip:${ip}`];
+    const release = this.limiter.enter(keys);
+    try {
+      const account = await this.db.account.findUnique({ where: { emailNormalized } });
+      const valid = await argon2Verify({ password, hash: account?.passwordHash ?? DUMMY_HASH });
+      this.limiter.check(keys);
+      if (!valid || !account) {
+        this.limiter.failure(keys);
+        throw denied();
+      }
+      const commitSuccess = this.limiter.accepted(keys[0]);
+      const access = this.tokens.sign(account.accountId);
+      const refresh = newRefresh(remember);
+      const expiresAt = new Date(this.clock.now().getTime() + ACCOUNT_REFRESH_TTL_MS);
+      await this.db.authToken.create({
+        data: {
+          accountId: account.accountId,
+          familyId: randomUUID(),
+          tokenHash: refreshHash(refresh),
+          expiresAt,
+        },
+      });
+      commitSuccess();
+      return { account: view(account), access, refresh, expiresAt, remember };
+    } finally {
+      release();
+    }
   }
 
   async refresh(raw: string | undefined) {

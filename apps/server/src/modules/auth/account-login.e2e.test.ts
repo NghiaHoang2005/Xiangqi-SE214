@@ -1,3 +1,4 @@
+import { LoginRateLimiter } from './login-rate-limiter';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -82,10 +83,40 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
   const rotate = (raw: string) => request('/auth/refresh', {}, `${REFRESH_COOKIE}=${raw}`);
 
   beforeEach(async () => {
-    time = new Date('2026-12-17T00:00:00Z');
+    time = new Date(time.getTime() + 1800000);
+    app.get(LoginRateLimiter).check([]);
     email = `${randomUUID()}@example.test`;
     const r = await request('/auth/register', { email: ` ${email.toUpperCase()} `, password });
     expect(r.status).toBe(201);
+  });
+
+  it('enforces HTTP lockout with fixed deadline and no cookies or token writes', async () => {
+    const before = await db.authToken.count();
+    for (let i = 0; i < 5; i++) {
+      const r = await request(
+        '/auth/login',
+        { email: email.toUpperCase(), password: 'wrong', remember: false },
+        '',
+        { 'x-forwarded-for': `198.51.100.${i}` },
+      );
+      expect(r.status).toBe(i === 4 ? 429 : 401);
+      expect(r.headers.get('set-cookie')).toBeNull();
+      if (i === 4)
+        expect(await r.json()).toEqual({
+          code: 'RATE_LIMITED',
+          message: 'RATE_LIMITED',
+          requestId: 'scrum201_test',
+          details: { retryAfterSeconds: 900 },
+        });
+    }
+    time = new Date(time.getTime() + 899999);
+    const blocked = await login();
+    expect(blocked.status).toBe(429);
+    expect((await blocked.json()).details.retryAfterSeconds).toBe(1);
+    expect(blocked.headers.get('set-cookie')).toBeNull();
+    expect(await db.authToken.count()).toBe(before);
+    time = new Date(time.getTime() + 1);
+    expect((await login()).status).toBe(200);
   });
 
   it('logs in a real registered account, normalizes email and exposes only AccountView', async () => {
