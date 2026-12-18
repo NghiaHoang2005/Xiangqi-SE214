@@ -16,14 +16,8 @@ export { HistoryPage } from './history/HistoryPage';
 export { ReplayPage } from './replay/ReplayPage';
 
 export { LoginPage } from './auth/LoginPage';
-
-export const RankedPage = () => (
-  <PlaceholderPage
-    title="Đấu xếp hạng"
-    description="Elo hiện tại, tìm trận và hủy tìm, đồng hồ 10+5."
-    story="US-41"
-  />
-);
+export { ResetPasswordPage } from './auth/ResetPasswordPage';
+export { RankedPage } from './RankedPage';
 
 export { LeaderboardPage } from './leaderboard/LeaderboardPage';
 
@@ -37,3 +31,4 @@ export const NotFoundPage = () => (
 );
 
 export { RegisterPage } from './auth/RegisterPage';
+export { ProfilePage } from './profile/ProfilePage';

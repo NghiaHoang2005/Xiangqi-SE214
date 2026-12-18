@@ -96,6 +96,15 @@ enum ActorType {
   @@map("actor_type")
 }
 
+enum RankedTicketStatus {
+  ACTIVE
+  MATCHED
+  CANCELLED
+  TIMED_OUT
+
+  @@map("ranked_ticket_status")
+}
+
 /// Temporary player identity (UC-01, FR-01). Only the SHA-256 of the 256-bit reconnect
 /// token is stored (NFR-08, NFR-10). Expires after 30 days of inactivity (CFG-07).
 model GuestSession {
@@ -166,6 +175,8 @@ model Match {
   roomId       String?       @map("room_id") @db.VarChar(43)
   redGuestId   String?       @map("red_guest_id") @db.Uuid
   blackGuestId String?       @map("black_guest_id") @db.Uuid
+  redAccountId String?       @map("red_account_id") @db.Uuid
+  blackAccountId String?     @map("black_account_id") @db.Uuid
   aiSide       Side?         @map("ai_side")
   aiDifficulty AiDifficulty? @map("ai_difficulty")
   status       MatchStatus   @default(IN_PROGRESS)
@@ -188,10 +199,16 @@ model Match {
   room       Room?         @relation(fields: [roomId], references: [roomId], onDelete: SetNull)
   redGuest   GuestSession? @relation("MatchRed", fields: [redGuestId], references: [guestId], onDelete: SetNull)
   blackGuest GuestSession? @relation("MatchBlack", fields: [blackGuestId], references: [guestId], onDelete: SetNull)
+  redAccount Account? @relation("MatchRedAccount", fields: [redAccountId], references: [accountId], onDelete: SetNull)
+  blackAccount Account? @relation("MatchBlackAccount", fields: [blackAccountId], references: [accountId], onDelete: SetNull)
   moves      Move[]
+  ratingSettlement RatingSettlement?
+  rankedTickets RankedQueueTicket[]
 
   @@index([redGuestId])
   @@index([blackGuestId])
+  @@index([redAccountId])
+  @@index([blackAccountId])
   @@index([endedAt])
   @@map("match")
 }
@@ -207,6 +224,7 @@ model Move {
   actorType  ActorType  @map("actor_type")
   /// Null for AI moves.
   guestId    String?    @map("guest_id") @db.Uuid
+  accountId  String?    @map("account_id") @db.Uuid
   /// { file, rank }, same shape as @xiangqi/rules Square.
   fromSquare Json       @map("from_square")
   toSquare   Json       @map("to_square")
@@ -223,8 +241,99 @@ model Move {
   createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
   match Match @relation(fields: [matchId], references: [matchId], onDelete: Cascade)
+  account Account? @relation(fields: [accountId], references: [accountId], onDelete: SetNull)
 
   @@id([matchId, ply])
   @@unique([matchId, moveId], map: "uq_move_match_move_id")
+  @@index([accountId])
   @@map("move")
+}
+
+model Account {
+  accountId       String   @id @default(uuid()) @map("account_id") @db.Uuid
+  emailNormalized String   @unique @map("email_normalized") @db.VarChar(254)
+  passwordHash    String   @map("password_hash")
+  nickname        String?  @db.VarChar(32)
+  elo             Int      @default(1200)
+  eloAchievedAt   DateTime @default(now()) @map("elo_achieved_at") @db.Timestamptz(3)
+  rankedWins      Int      @default(0) @map("ranked_wins")
+  rankedDraws     Int      @default(0) @map("ranked_draws")
+  rankedLosses    Int      @default(0) @map("ranked_losses")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  matchesRed     Match[]         @relation("MatchRedAccount")
+  matchesBlack   Match[]         @relation("MatchBlackAccount")
+  moves          Move[]
+  authTokens     AuthToken[]
+  passwordResets PasswordReset[]
+  rankedTickets  RankedQueueTicket[]
+
+  @@map("account")
+}
+
+/// One immutable settlement per ranked match (BR-32).
+model RatingSettlement {
+  matchId        String   @id @map("match_id") @db.Uuid
+  redAccountId   String   @map("red_account_id") @db.Uuid
+  blackAccountId String   @map("black_account_id") @db.Uuid
+  redBefore      Int      @map("red_before")
+  redAfter       Int      @map("red_after")
+  blackBefore    Int      @map("black_before")
+  blackAfter     Int      @map("black_after")
+  winner         Side?
+  settledAt      DateTime @map("settled_at") @db.Timestamptz(3)
+
+  match Match @relation(fields: [matchId], references: [matchId], onDelete: Cascade)
+
+  @@index([redAccountId, settledAt])
+  @@index([blackAccountId, settledAt])
+  @@map("rating_settlement")
+}
+
+/// The SQL migration enforces one ACTIVE ticket per account via a partial unique index.
+model RankedQueueTicket {
+  ticketId  String             @id @default(uuid()) @map("ticket_id") @db.Uuid
+  accountId String             @map("account_id") @db.Uuid
+  matchId   String?            @map("match_id") @db.Uuid
+  elo       Int
+  status    RankedTicketStatus @default(ACTIVE)
+  queuedAt  DateTime           @default(now()) @map("queued_at") @db.Timestamptz(3)
+  expiresAt DateTime?          @map("expires_at") @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+  match   Match?  @relation(fields: [matchId], references: [matchId], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([status, queuedAt])
+  @@map("ranked_queue_ticket")
+}
+
+model AuthToken {
+  tokenId   String    @id @default(uuid()) @map("token_id") @db.Uuid
+  accountId String    @map("account_id") @db.Uuid
+  familyId  String    @map("family_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([familyId])
+  @@map("auth_token")
+}
+
+model PasswordReset {
+  resetId   String    @id @default(uuid()) @map("reset_id") @db.Uuid
+  accountId String    @map("account_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+
+  @@index([accountId])
+  @@map("password_reset")
 }

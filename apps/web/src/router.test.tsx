@@ -15,6 +15,7 @@ const pendingServices: Services = {
     onMatchStarted: () => () => {},
   } as unknown as Services['room'],
   match: {} as Services['match'],
+  ranked: { onMatchFound: () => () => {} } as unknown as Services['ranked'],
   connect: () => Promise.resolve(false),
 };
 
@@ -47,9 +48,11 @@ describe('router', () => {
     [paths.history, 'Lịch sử ván'],
     [paths.replay('m1'), 'Xem lại ván'],
     [paths.login, 'Đăng nhập'],
+    [paths.resetPassword, 'Đặt lại mật khẩu'],
     [paths.register, 'Đăng ký tài khoản'],
     [paths.ranked, 'Đấu xếp hạng'],
     [paths.leaderboard, 'Bảng xếp hạng'],
+    [paths.profile, 'Hồ sơ kỳ thủ'],
   ])('renders %s', (path, heading) => {
     renderAt(path);
     // Prefix match: a page may extend its title (e.g. "Lịch sử ván đấu").

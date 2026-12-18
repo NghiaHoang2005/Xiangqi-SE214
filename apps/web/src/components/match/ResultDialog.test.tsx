@@ -68,4 +68,58 @@ describe('ResultDialog', () => {
     );
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('shows new Elo and signed ±delta for ranked matches and omits it otherwise (US-43, FR-40)', () => {
+    const { rerender } = render(
+      <ResultDialog
+        open
+        result={{ winner: 'RED', endReason: 'CHECKMATE' }}
+        mySide="RED"
+        ratingChange={{ ratingBefore: 1200, ratingAfter: 1216, delta: 16 }}
+        onClose={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText('Thay đổi Elo')).toBeTruthy();
+    expect(screen.getByText('1216')).toBeTruthy();
+    expect(screen.getByText('+16 Elo')).toBeTruthy();
+    expect(screen.getByText('Từ 1200 → 1216 Elo')).toBeTruthy();
+
+    rerender(
+      <ResultDialog
+        open
+        result={{ winner: 'RED', endReason: 'CHECKMATE' }}
+        mySide="BLACK"
+        ratingChange={{ ratingBefore: 1200, ratingAfter: 1184, delta: -16 }}
+        onClose={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('1184')).toBeTruthy();
+    expect(screen.getByText('-16 Elo')).toBeTruthy();
+
+    rerender(
+      <ResultDialog
+        open
+        result={{ winner: null, endReason: 'DRAW_AGREEMENT' }}
+        mySide="RED"
+        ratingChange={{ ratingBefore: 1200, ratingAfter: 1200, delta: 0 }}
+        onClose={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('0 Elo')).toBeTruthy();
+
+    rerender(
+      <ResultDialog
+        open
+        result={{ winner: 'RED', endReason: 'CHECKMATE' }}
+        mySide="RED"
+        onClose={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.queryByLabelText('Thay đổi Elo')).toBeNull();
+  });
 });

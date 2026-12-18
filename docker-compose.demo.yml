@@ -1,0 +1,13 @@
+services:
+  db:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set the demo database password}
+  server:
+    ports: !reset []
+    environment:
+      ACCOUNT_ORIGIN: ${ACCOUNT_ORIGIN:?Set the public HTTPS origin}
+      ACCOUNT_TOKEN_SECRET: ${ACCOUNT_TOKEN_SECRET:?Set the demo token secret}
+      ACCOUNT_COOKIE_INSECURE_LOCAL: 'false'
+  web:
+    ports: !override ['127.0.0.1:8080:80']

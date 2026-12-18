@@ -16,10 +16,11 @@ import {
 } from './icons';
 import './AuthShell.css';
 
-/** Sent from register to login, so the new account's email is already filled in. */
+/** Sent from register/reset-password to login, so the state banner or email is prefilled. */
 export interface AuthLocationState {
   email?: string;
   registered?: boolean;
+  passwordReset?: boolean;
 }
 
 const FEATURES = [

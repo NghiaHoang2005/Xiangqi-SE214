@@ -1,5 +1,5 @@
 import type { Piece, Square } from './board';
-import type { AiDifficulty, GameMode, Side, TimeControl } from './constants';
+import { ELO_K, type AiDifficulty, type GameMode, type Side, type TimeControl } from './constants';
 import type { ActorType, EndReason, MatchStatus, SidePreference } from './domain';
 import type { ApiError, ErrorCode } from './errors';
 import type { RequestEnvelope } from './events';
@@ -26,6 +26,8 @@ export interface JoinMatchRequest extends RequestEnvelope {
 
 /** Additive snapshot response: existing callers can keep reading snapshot fields. */
 export interface JoinMatchResult extends MatchSnapshot {
+  /** Ranked seat of the authenticated caller, returned only in the private Ack. */
+  mySide?: Side;
   history: MoveAcceptedPayload[];
 }
 
@@ -127,6 +129,45 @@ export interface MatchSnapshot {
   drawOffer?: DrawOfferPayload | null;
   /** PVE only: the engine's seat. The AI is thinking whenever `turn === ai.side` in progress. */
   ai?: MatchAi | null;
+  /** Ranked only: settled Elo changes for both sides (UC-19, FR-37). */
+  ratingChanges?: Record<Side, PlayerRatingChange> | null;
+}
+
+export interface PlayerRatingChange {
+  accountId?: string;
+  ratingBefore: number;
+  ratingAfter: number;
+  delta: number;
+}
+
+/** Emitted once after a PVP_RANKED match is settled (UC-19, FR-37, BR-26..29). */
+export interface RatingUpdatedPayload {
+  matchId: string;
+  players: Record<Side, PlayerRatingChange>;
+  settledAt: string;
+}
+
+/**
+ * Standard Elo settlement (US-43, BR-26..29):
+ * E = 1 / (1 + 10^((Rb - Ra) / 400)), R' = round(R + K*(S - E)), K = 32.
+ */
+export function calculateEloSettlement(
+  redRating: number,
+  blackRating: number,
+  winner: Side | null,
+): Record<Side, PlayerRatingChange> {
+  const expectedRed = 1 / (1 + 10 ** ((blackRating - redRating) / 400));
+  const scoreRed = winner === 'RED' ? 1 : winner === null ? 0.5 : 0;
+  const redAfter = Math.round(redRating + ELO_K * (scoreRed - expectedRed));
+
+  const expectedBlack = 1 - expectedRed;
+  const scoreBlack = 1 - scoreRed;
+  const blackAfter = Math.round(blackRating + ELO_K * (scoreBlack - expectedBlack));
+
+  return {
+    RED: { ratingBefore: redRating, ratingAfter: redAfter, delta: redAfter - redRating },
+    BLACK: { ratingBefore: blackRating, ratingAfter: blackAfter, delta: blackAfter - blackRating },
+  };
 }
 
 export interface MatchAi {

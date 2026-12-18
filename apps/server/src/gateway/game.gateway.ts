@@ -1,4 +1,6 @@
-import { Logger, type OnModuleDestroy } from '@nestjs/common';
+import { resolveRequestId, REQUEST_ID_HEADER } from '../common/request-id';
+import { errorDiagnostic, logContext, StructuredLogger } from '../common/structured-logger';
+import { Optional, type OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -17,6 +19,8 @@ import {
   type CloseRoomRequest,
   type ConnectionStatePayload,
   type CreateRoomRequest,
+  type CreateAIMatchRequest,
+  type CreateAIMatchResult,
   type GuestSessionView,
   type JoinRoomRequest,
   type JoinMatchRequest,
@@ -34,12 +38,15 @@ import {
   type GameEndedPayload,
 } from '@xiangqi/shared';
 import type { Server, Socket } from 'socket.io';
+import { AccountTokens } from '../modules/auth/account-tokens';
 import { GuestSessionService, readGuestSessionToken } from '../modules/auth/guest-session.service';
 import { RoomService } from '../modules/room/room.service';
 import type { MatchEnd } from '../modules/match/match.repository';
-import { MatchService } from '../modules/match/match.service';
+import { MatchService, type MatchEndPublication } from '../modules/match/match.service';
 import { runHandler } from './run-handler';
 import { ClockScheduler } from '../modules/clock/clock.scheduler';
+import { RoomCodeRateLimiter } from './room-code-rate-limiter';
+import { ClientIpResolver } from './client-ip';
 
 function socketRoomName(roomId: string): string {
   return `room:${roomId}`;
@@ -61,19 +68,34 @@ const ROOM_EXPIRY_CHECK_MS = 30_000;
 export class GameGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
 {
-  private readonly logger = new Logger(GameGateway.name);
+  private readonly logger = new StructuredLogger(GameGateway.name);
   private expiryTimer?: NodeJS.Timeout;
   private expiryRun?: Promise<void>;
+  private readonly roomCodeRateLimiter = new RoomCodeRateLimiter();
+  private readonly clientIp = new ClientIpResolver(process.env.TRUSTED_PROXY_CIDRS);
   private readonly presenceOperations = new Map<string, Promise<unknown>>();
   private readonly guestSockets = new Map<string, Set<Socket>>();
   private readonly matchOperations = new Map<string, Promise<unknown>>();
-  private readonly publishEnded = (payload: GameEndedPayload): void => {
+  private aiClosed = false;
+  private readonly aiStarts = new Set<NodeJS.Immediate>();
+  private readonly publishEnded = ({ ratingUpdate, ...payload }: MatchEndPublication): void => {
     try {
       this.server.to(`match:${payload.matchId}`).emit(ServerEvent.GameEnded, payload);
     } catch {
-      this.logger.warn(
-        `GameEnded delivery failed matchId=${payload.matchId} version=${payload.version}`,
-      );
+      this.logger.warn('DELIVERY_FAILED', {
+        matchId: payload.matchId,
+        reasonCode: 'DELIVERY_FAILED',
+      });
+    }
+    if (ratingUpdate) {
+      try {
+        this.server.to(`match:${payload.matchId}`).emit(ServerEvent.RatingUpdated, ratingUpdate);
+      } catch {
+        this.logger.warn('DELIVERY_FAILED', {
+          matchId: payload.matchId,
+          reasonCode: 'DELIVERY_FAILED',
+        });
+      }
     }
   };
 
@@ -85,6 +107,7 @@ export class GameGateway
     private readonly rooms: RoomService,
     private readonly matches: MatchService,
     private readonly clockScheduler: ClockScheduler,
+    @Optional() private readonly tokens?: AccountTokens,
   ) {}
 
   afterInit(server: Server): void {
@@ -98,7 +121,10 @@ export class GameGateway
       );
       results.forEach((result, i) => {
         if (result.status === 'rejected') {
-          this.logger.warn(`Clock timeout check failed matchId=${expired[i]}`);
+          this.logger.warn('CLOCK_CHECK_FAILED', {
+            matchId: expired[i],
+            reasonCode: 'CLOCK_CHECK_FAILED',
+          });
         }
       });
       const disconnected = await this.matches.expiredDisconnectMatchIds();
@@ -109,21 +135,34 @@ export class GameGateway
       );
       forfeits.forEach((result, i) => {
         if (result.status === 'rejected') {
-          this.logger.warn(`Disconnect forfeit check failed matchId=${disconnected[i]}`);
+          this.logger.warn('DISCONNECT_CHECK_FAILED', {
+            matchId: disconnected[i],
+            reasonCode: 'DISCONNECT_CHECK_FAILED',
+          });
         }
       });
     });
     server.use((client, next) => {
       const token = readGuestSessionToken(client.handshake.headers.cookie);
-      void this.guestSessions.authenticate(token).then(
-        (session) => {
-          if (session) client.data.guestId = session.guestId;
-          next();
-        },
-        () => next(new Error('Guest session lookup failed')),
-      );
+      const requestId = resolveRequestId(client.handshake.headers[REQUEST_ID_HEADER]);
+      logContext.run({ requestId }, () => {
+        void this.guestSessions.authenticate(token).then(
+          (session) => {
+            if (session) client.data.guestId = session.guestId;
+            next();
+          },
+          (error: unknown) => {
+            this.logger.error('SESSION_LOOKUP_FAILED', {
+              reasonCode: 'SESSION_LOOKUP_FAILED',
+              diagnostic: errorDiagnostic(error),
+            });
+            next(new Error('Guest session lookup failed'));
+          },
+        );
+      });
     });
     this.expiryTimer = setInterval(() => {
+      this.roomCodeRateLimiter.cleanup();
       if (this.expiryRun) return;
       this.expiryRun = this.expireRooms().finally(() => {
         this.expiryRun = undefined;
@@ -132,6 +171,10 @@ export class GameGateway
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.aiClosed = true;
+    for (const handle of this.aiStarts) clearImmediate(handle);
+    this.aiStarts.clear();
+    await this.matches.onModuleDestroy();
     await this.clockScheduler.onModuleDestroy();
     await Promise.allSettled(this.presenceOperations.values());
     await Promise.allSettled(this.matchOperations.values());
@@ -141,7 +184,7 @@ export class GameGateway
   }
 
   handleConnection(client: Socket): void {
-    this.logger.log(`socket connected id=${client.id}`);
+    this.logger.log('SOCKET_CONNECTED');
     const guestId = client.data.guestId as string | undefined;
     if (guestId) {
       this.addGuestSocket(guestId, client);
@@ -159,7 +202,9 @@ export class GameGateway
               // Waiting rooms have no match, so they skip the per-match queue entirely.
               await (matchId ? this.inMatchOrder(matchId, update) : update());
             }
-          }).catch(() => this.logger.warn('Seat disconnect update failed'));
+          }).catch(() =>
+            this.logger.warn('ROOM_DISCONNECT_FAILED', { reasonCode: 'ROOM_DISCONNECT_FAILED' }),
+          );
         });
       });
     }
@@ -195,8 +240,8 @@ export class GameGateway
     }
   }
 
-  handleDisconnect(client: Socket): void {
-    this.logger.log(`socket disconnected id=${client.id}`);
+  handleDisconnect(): void {
+    this.logger.log('SOCKET_DISCONNECTED');
   }
 
   @SubscribeMessage(SystemEvent.Ping)
@@ -241,6 +286,15 @@ export class GameGateway
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
         const guest = await this.authenticateGuest(client);
+        // Count malformed code attempts too. Only an explicit roomId-only request is exempt.
+        if (payload?.roomId === undefined || payload?.joinCode !== undefined) {
+          this.roomCodeRateLimiter.consume(
+            this.clientIp.resolve(
+              client.conn.remoteAddress,
+              client.handshake.headers['x-forwarded-for'],
+            ),
+          );
+        }
         const { room, changed, started } = await this.rooms.join(guest.guestId, payload);
         await client.join(socketRoomName(room.roomId));
         this.trackRoom(client, room.roomId);
@@ -257,10 +311,10 @@ export class GameGateway
   ): Promise<Ack<JoinMatchResult>> {
     return runHandler(payload, async () => {
       return this.inPresenceOrder(client.data.guestId ?? client.id, async () => {
-        const guest = await this.authenticateGuest(client);
+        const actor = await this.matchActor(client);
         return this.inMatchOrder(payload?.matchId, async () => {
           const { snapshot, roomId, connectionChange, opponentConnection } =
-            await this.matches.resumeMatch(guest.guestId, payload);
+            await this.matches.resumeMatch(actor, payload);
           await client.join(`match:${snapshot.matchId}`);
           if (roomId) {
             this.trackRoom(client, roomId);
@@ -268,14 +322,37 @@ export class GameGateway
           }
           if (connectionChange && roomId) {
             const players = Object.values(snapshot.players).map((player) => player.guestId);
-            this.notifyOpponents(roomId, guest.guestId, players, connectionChange);
+            this.notifyOpponents(
+              roomId,
+              typeof actor === 'string' ? actor : actor.guestId!,
+              players,
+              connectionChange,
+            );
           }
           // Live ConnectionState events missed while offline are not replayed, so the
           // rejoining socket gets the opponent's current state; it arrives before the Ack.
           if (opponentConnection) client.emit(ServerEvent.ConnectionState, opponentConnection);
+          if (
+            snapshot.status === 'IN_PROGRESS' &&
+            snapshot.ai &&
+            snapshot.turn === snapshot.ai.side &&
+            !snapshot.ai.stopped
+          )
+            this.queueAITurn(snapshot.matchId, snapshot.version);
           return snapshot;
         });
       });
+    });
+  }
+
+  @SubscribeMessage(ClientEvent.CreateAIMatch)
+  createAIMatch(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: CreateAIMatchRequest | undefined,
+  ): Promise<Ack<CreateAIMatchResult>> {
+    return runHandler(payload, async () => {
+      const guest = await this.authenticateGuest(client);
+      return this.matches.createAIMatch(guest.guestId, payload);
     });
   }
 
@@ -285,9 +362,9 @@ export class GameGateway
     @MessageBody() payload: SubmitMoveRequest | undefined,
   ): Promise<Ack<MoveAcceptedPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const result = await this.matches.submitMove(guest.guestId, payload);
+        const result = await this.matches.submitMove(actor, payload);
         if (!result.replayed) {
           try {
             this.server
@@ -295,24 +372,15 @@ export class GameGateway
               .emit(ServerEvent.MoveAccepted, result.payload);
           } catch {
             // Persistence succeeded; a delivery failure must not turn the Ack into a rejection.
-            this.logger.warn(
-              `MoveAccepted delivery failed matchId=${result.payload.matchId} version=${result.payload.version}`,
-            );
+            this.logger.warn('DELIVERY_FAILED', {
+              matchId: result.payload.matchId,
+              reasonCode: 'DELIVERY_FAILED',
+            });
           }
         }
         if (result.expiredOffer) this.publishDrawOffer(result.expiredOffer);
-        if (result.ended) {
-          // A game-ending move is followed by GameEnded, exactly once per match (UC-13).
-          try {
-            this.server
-              .to(`match:${result.ended.matchId}`)
-              .emit(ServerEvent.GameEnded, result.ended);
-          } catch {
-            this.logger.warn(
-              `GameEnded delivery failed matchId=${result.ended.matchId} version=${result.ended.version}`,
-            );
-          }
-        }
+        if (result.ended) this.publishEnded(result.ended);
+        if (result.aiTurn) this.queueAITurn(result.aiTurn.matchId, result.aiTurn.version);
         return result.payload;
       });
     });
@@ -324,8 +392,8 @@ export class GameGateway
     @MessageBody() payload: ResignRequest | undefined,
   ): Promise<Ack<GameEndedPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
-      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(guest.guestId, payload));
+      const actor = await this.matchActor(client);
+      return this.inMatchOrder(payload?.matchId, () => this.matches.resign(actor, payload));
     });
   }
 
@@ -335,9 +403,9 @@ export class GameGateway
     @MessageBody() payload: DrawOfferRequest | undefined,
   ): Promise<Ack<DrawOfferPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const offer = await this.matches.offerDraw(guest.guestId, payload);
+        const offer = await this.matches.offerDraw(actor, payload);
         this.publishDrawOffer(offer);
         return offer;
       });
@@ -350,9 +418,9 @@ export class GameGateway
     @MessageBody() payload: DrawResponseRequest | undefined,
   ): Promise<Ack<DrawOfferPayload>> {
     return runHandler(payload, async () => {
-      const guest = await this.authenticateGuest(client);
+      const actor = await this.matchActor(client);
       return this.inMatchOrder(payload?.matchId, async () => {
-        const { offer, ended } = await this.matches.answerDraw(guest.guestId, payload);
+        const { offer, ended } = await this.matches.answerDraw(actor, payload);
         this.publishDrawOffer(offer);
         if (ended) this.publishEnded(ended);
         return offer;
@@ -364,8 +432,29 @@ export class GameGateway
     try {
       this.server.to(`match:${offer.matchId}`).emit(ServerEvent.DrawOffer, offer);
     } catch {
-      this.logger.warn(`DrawOffer delivery failed matchId=${offer.matchId}`);
+      this.logger.warn('DELIVERY_FAILED', {
+        matchId: offer.matchId,
+        reasonCode: 'DELIVERY_FAILED',
+      });
     }
+  }
+
+  private queueAITurn(matchId: string, version: number): void {
+    if (this.aiClosed) return;
+    // Nest sends the human/join Ack before this callback. Never await a recursive queue entry.
+    const handle = setImmediate(() => {
+      this.aiStarts.delete(handle);
+      if (this.aiClosed) return;
+      void this.matches.startAITurn(
+        matchId,
+        version,
+        (work) => this.inMatchOrder(matchId, work),
+        (event, payload) => {
+          this.server.to(`match:${matchId}`).emit(event, payload);
+        },
+      );
+    });
+    this.aiStarts.add(handle);
   }
 
   /** Trusted backend entry point for end triggers. */
@@ -404,6 +493,17 @@ export class GameGateway
     }
   }
 
+  private async matchActor(client: Socket) {
+    const accountId = this.tokens?.socketAccount(client.handshake.headers);
+    if (!accountId) return (await this.authenticateGuest(client)).guestId;
+    const guest = client.data.guestId
+      ? await this.guestSessions.authenticate(
+          readGuestSessionToken(client.handshake.headers.cookie),
+        )
+      : null;
+    return { accountId, guestId: guest?.guestId ?? null };
+  }
+
   private authenticateGuest(client: Socket): Promise<GuestSessionView> {
     const token = client.data.guestId
       ? readGuestSessionToken(client.handshake.headers.cookie)
@@ -428,7 +528,7 @@ export class GameGateway
           if (started)
             this.server.to(socketRoomName(room.roomId)).emit(ServerEvent.MatchStarted, started);
         })
-        .catch(() => this.logger.warn(`Room event delivery failed roomId=${room.roomId}`));
+        .catch(() => this.logger.warn('DELIVERY_FAILED', { reasonCode: 'DELIVERY_FAILED' }));
     });
   }
 
@@ -460,7 +560,7 @@ export class GameGateway
       const expired = await this.rooms.expireWaitingRooms();
       await Promise.all(expired.map((room) => this.publishRoomUpdate(room)));
     } catch {
-      this.logger.warn('Waiting room expiry check failed');
+      this.logger.warn('ROOM_EXPIRY_FAILED', { reasonCode: 'ROOM_EXPIRY_FAILED' });
     }
   }
 }

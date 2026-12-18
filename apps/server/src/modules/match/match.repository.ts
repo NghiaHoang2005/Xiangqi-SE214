@@ -14,12 +14,14 @@ import {
   ErrorCode,
   type DrawOfferPayload,
   type MoveRejectionCode,
+  type RatingUpdatedPayload,
   type Piece,
   type Square,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { ClockService, type ClockedMatch } from '../clock/clock.service';
+import { settleRankedMatch } from './rating-settlement';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -29,6 +31,7 @@ export interface MoveSubmission {
   actorType: ActorType;
   /** Null for AI moves. */
   guestId: string | null;
+  accountId?: string;
   from: Square;
   to: Square;
 }
@@ -38,6 +41,8 @@ export interface MatchEnd {
   winner: Side | null;
   endReason: EndReason;
 }
+
+export type SettledMatch = Match & { ratingUpdate?: RatingUpdatedPayload };
 
 /** The reducer accepted the move: the position and clocks after it. */
 export interface AcceptedMove {
@@ -114,6 +119,16 @@ export class MatchRepository {
     private readonly clock: ClockService,
   ) {}
 
+  createAIMatch<T>(
+    data: Prisma.MatchUncheckedCreateInput,
+    buildResult: (tx: Prisma.TransactionClient, match: Match) => Promise<T>,
+  ): Promise<T> {
+    return this.db.$transaction(async (tx) => {
+      const match = await tx.match.create({ data });
+      return buildResult(tx, match);
+    });
+  }
+
   runningMatches(): Promise<RunningMatch[]> {
     return this.db.match.findMany({
       where: { status: 'IN_PROGRESS' },
@@ -139,7 +154,7 @@ export class MatchRepository {
     tx: Prisma.TransactionClient,
     match: Match,
     now: Date,
-  ): Promise<Match | null> {
+  ): Promise<SettledMatch | null> {
     if (!this.clock.expired(match, now)) return null;
     return this.finalizeLocked(
       tx,
@@ -169,7 +184,7 @@ export class MatchRepository {
     now: Date,
     moveState?: Pick<AcceptedMove, 'snapshot' | 'clocks' | 'turn'>,
     clocks?: Prisma.InputJsonValue,
-  ): Promise<Match | null> {
+  ): Promise<SettledMatch | null> {
     if (match.status !== 'IN_PROGRESS') return null;
     if (
       !(END_REASONS as readonly string[]).includes(end.endReason) ||
@@ -179,7 +194,7 @@ export class MatchRepository {
     ) {
       throw new DomainException(ErrorCode.VALIDATION_FAILED, 'Invalid match result');
     }
-    return tx.match.update({
+    const updated = await tx.match.update({
       where: { matchId: match.matchId },
       data: {
         ...(moveState ? { snapshot: moveState.snapshot, turn: moveState.turn } : {}),
@@ -196,6 +211,8 @@ export class MatchRepository {
         version: moveState ? match.version + 1 : { increment: 1 },
       },
     });
+    const ratingUpdate = await settleRankedMatch(tx, updated, end.winner, now);
+    return ratingUpdate ? { ...updated, ratingUpdate } : updated;
   }
 
   /** Runs `work` in a transaction holding the match row lock, so commits are serialized. */
@@ -242,12 +259,15 @@ export class MatchRepository {
     return this.withLockedMatch(matchId, async (tx, match) => {
       // Authorization also applies to retries and rejections, before exposing stored state.
       authorize?.(match);
+      const guestId = match.mode === 'PVP_RANKED' ? null : submission.guestId;
+      const accountId = match.mode === 'PVP_RANKED' ? submission.accountId : null;
       const existing = await tx.move.findUnique({
         where: { matchId_moveId: { matchId, moveId: submission.moveId } },
       });
       if (existing) {
         const same =
-          existing.guestId === submission.guestId &&
+          existing.guestId === guestId &&
+          (existing.accountId ?? null) === (accountId ?? null) &&
           sameSquare(existing.fromSquare, submission.from) &&
           sameSquare(existing.toSquare, submission.to);
         // A reused moveId for another move is a client bug, not a retry.
@@ -310,7 +330,8 @@ export class MatchRepository {
           ply: (last?.ply ?? 0) + 1,
           moveId: submission.moveId,
           actorType: submission.actorType,
-          guestId: submission.guestId,
+          guestId,
+          accountId,
           fromSquare: { file: submission.from.file, rank: submission.from.rank },
           toSquare: { file: submission.to.file, rank: submission.to.rank },
           capture: decision.capture ? { ...decision.capture } : undefined,

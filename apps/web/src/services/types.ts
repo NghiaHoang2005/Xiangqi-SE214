@@ -1,6 +1,7 @@
 import type {
   AIErrorPayload,
   AIThinkingPayload,
+  CancelRankedQueueResult,
   ConnectionStatePayload,
   CreateAIMatchRequest,
   CreateAIMatchResult,
@@ -10,8 +11,11 @@ import type {
   GameEndedPayload,
   GuestSessionView,
   JoinMatchResult,
+  MatchFoundPayload,
   MatchStartedPayload,
   MoveAcceptedPayload,
+  RatingUpdatedPayload,
+  RankedTicketView,
   ResignRequest,
   RoomView,
   SubmitMoveRequest,
@@ -66,6 +70,16 @@ export interface MatchService {
   /** UC-07, PVE only. */
   onAIThinking(matchId: string, listener: (event: AIThinkingPayload) => void): () => void;
   onAIError(matchId: string, listener: (event: AIErrorPayload) => void): () => void;
+  /** UC-19, PVP_RANKED only: emitted once when Elo settlement commits. */
+  onRatingUpdated(matchId: string, listener: (event: RatingUpdatedPayload) => void): () => void;
+}
+
+export interface RankedService {
+  /** UC-18: joins the 10+5 ranked queue (signed-in account required). */
+  joinQueue(): Promise<RankedTicketView>;
+  /** UC-18 A2: cancels the active queue ticket without creating a match. */
+  cancelQueue(ticketId?: string): Promise<CancelRankedQueueResult>;
+  onMatchFound(listener: (event: MatchFoundPayload) => void): () => void;
 }
 
 export interface Services {
@@ -73,6 +87,7 @@ export interface Services {
   session: SessionService;
   room: RoomService;
   match: MatchService;
+  ranked: RankedService;
   /**
    * Call only after the guest session exists: the socket handshake needs its cookie.
    * Resolves true once connected, false on timeout.

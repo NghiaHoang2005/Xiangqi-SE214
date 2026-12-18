@@ -106,7 +106,15 @@ describe.skipIf(!hasTestDb)('resume database concurrency', () => {
     const seat = await db.roomSeat.findUniqueOrThrow({
       where: { roomId_side: { roomId: f.roomId, side: 'RED' } },
     });
-    expect(seat).toMatchObject({ connectionState: 'CONNECTED', disconnectedAt: null });
+    // The point is that all three finish (no deadlock) and leave a coherent seat. Which state
+    // wins is a real race: a disconnect that commits after a resume rightly marks the seat
+    // RECONNECTING again, while one that commits first is a no-op and the resume reconnects.
+    if (seat.connectionState === 'CONNECTED') {
+      expect(seat.disconnectedAt).toBeNull();
+    } else {
+      expect(seat.connectionState).toBe('RECONNECTING');
+      expect(seat.disconnectedAt).toBeInstanceOf(Date);
+    }
   });
   it('does not let JoinRoom erase an expired deadline before JoinMatch', async () => {
     const f = await fixture();

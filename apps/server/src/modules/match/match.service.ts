@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { StructuredLogger, setVerifiedMatchId } from '../../common/structured-logger';
+import { Injectable } from '@nestjs/common';
 import type { Match, Move, Prisma } from '@prisma/client';
 import {
+  createInitialPosition,
   evaluateGameEnd,
   generateLegalMoves,
   getPiece,
@@ -12,14 +14,20 @@ import {
   type Position,
 } from '@xiangqi/rules';
 import {
+  AI_DIFFICULTIES,
   ErrorCode,
+  isTimeControlPreset,
   RECONNECT_GRACE_MS,
+  SIDE_PREFERENCES,
+  TIME_CONTROL_PRESETS,
+  type CreateAIMatchRequest,
   type JoinMatchRequest,
   type JoinMatchResult,
   type ConnectionStatePayload,
   isOnBoard,
   type ClockState,
   type GameEndedPayload,
+  type RatingUpdatedPayload,
   type MoveAcceptedPayload,
   type MatchSnapshot,
   type TimeControl,
@@ -31,6 +39,8 @@ import {
   type DrawResponseRequest,
   type Side,
   type SubmitMoveRequest,
+  ServerEvent,
+  type ServerEventPayloads,
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import {
@@ -38,15 +48,21 @@ import {
   type MoveDecision,
   type RunningMatch,
   type MatchEnd,
+  type SettledMatch,
   clearDrawOffer,
   openDrawOffer,
 } from './match.repository';
 import { ClockService } from '../clock/clock.service';
+import { AiWorkerService } from '../ai/ai-worker.service';
 import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
+import { ratingPayload } from './rating-settlement';
+
+export type MatchEndPublication = GameEndedPayload & { ratingUpdate?: RatingUpdatedPayload };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const AI_NAME = { EASY: 'Máy (Dễ)', MEDIUM: 'Máy (Vừa)', HARD: 'Máy (Khó)' } as const;
 
 function invalid(field: string): never {
   throw new DomainException(ErrorCode.VALIDATION_FAILED, `Invalid ${field}`, undefined, { field });
@@ -58,15 +74,290 @@ function square(value: unknown, field: string): Square {
   return { file, rank };
 }
 
+// A socket can carry both cookies. Only the locked match determines which identity applies.
+type MatchActor = string | { accountId: string; guestId: string | null };
+function guestOf(actor: MatchActor) {
+  return typeof actor === 'string' ? actor : actor.guestId;
+}
+function playerSide(match: Match, actor: MatchActor): Side | null {
+  if (match.mode === 'PVP_RANKED') {
+    if (typeof actor === 'string') return null;
+    return match.redAccountId === actor.accountId
+      ? 'RED'
+      : match.blackAccountId === actor.accountId
+        ? 'BLACK'
+        : null;
+  }
+  const id = guestOf(actor);
+  if (!id) return null;
+  return match.redGuestId === id ? 'RED' : match.blackGuestId === id ? 'BLACK' : null;
+}
+
 @Injectable()
 export class MatchService {
   readonly endEvents = new EventEmitter();
-  private readonly logger = new Logger(MatchService.name);
+  private readonly logger = new StructuredLogger(MatchService.name);
+  private readonly aiTurns = new Map<string, Promise<void>>();
+  private aiClosed = false;
+
+  async onModuleDestroy(): Promise<void> {
+    this.aiClosed = true;
+    await this.ai?.onModuleDestroy();
+    await Promise.allSettled(this.aiTurns.values());
+  }
+
+  /** Called outside the publication queue; only short read/commit phases enter it. */
+  startAITurn(
+    matchId: string,
+    version: number,
+    ordered: <T>(work: () => Promise<T>) => Promise<T>,
+    publish: <K extends keyof ServerEventPayloads>(
+      event: K,
+      payload: ServerEventPayloads[K],
+    ) => void,
+  ): Promise<void> {
+    const key = matchId.toLowerCase();
+    if (this.aiClosed) return Promise.resolve();
+    const active = this.aiTurns.get(key);
+    if (active) return active;
+    const operation = this.runAITurn(matchId, version, ordered, publish)
+      .catch(() =>
+        this.logger.warn('AI_ORCHESTRATION_FAILED', { matchId, reasonCode: 'AI_UNAVAILABLE' }),
+      )
+      .finally(() => {
+        if (this.aiTurns.get(key) === operation) this.aiTurns.delete(key);
+      });
+    this.aiTurns.set(key, operation);
+    return operation;
+  }
+
+  private async runAITurn(
+    matchId: string,
+    version: number,
+    ordered: <T>(work: () => Promise<T>) => Promise<T>,
+    publish: <K extends keyof ServerEventPayloads>(
+      event: K,
+      payload: ServerEventPayloads[K],
+    ) => void,
+  ): Promise<void> {
+    // Delivery is independent of search/commit: never retry persistence after an emit error.
+    const emit: typeof publish = (event, payload) => {
+      try {
+        publish(event, payload);
+      } catch {
+        this.logger.warn('DELIVERY_FAILED', { matchId, reasonCode: 'DELIVERY_FAILED' });
+      }
+    };
+    const current = () =>
+      this.repository.withLockedMatch(matchId, async (tx, match) => {
+        if (
+          this.aiClosed ||
+          match.mode !== 'PVE' ||
+          match.status !== 'IN_PROGRESS' ||
+          match.version !== version ||
+          !match.aiSide ||
+          !match.aiDifficulty ||
+          match.turn !== match.aiSide
+        )
+          return null;
+        const ended = await this.repository.timeoutLocked(tx, match, this.clock.now());
+        return { match, ended };
+      });
+    const read = async () => {
+      const result = await current();
+      if (result?.ended) {
+        this.publishEnded(result.ended);
+        return null;
+      }
+      return result?.match ?? null;
+    };
+    for (const attempt of [1, 2] as const) {
+      const match = await ordered(async () => {
+        const match = await read();
+        if (match)
+          emit(ServerEvent.AIThinking, {
+            matchId,
+            version,
+            side: match.aiSide!,
+            attempt,
+            startedAt: this.clock.now().toISOString(),
+          });
+        return match;
+      });
+      if (!match) return;
+      let move;
+      try {
+        // No DB transaction or gateway publication queue is held across this await.
+        move = (
+          await this.ai?.chooseMove(match.snapshot as unknown as Position, match.aiDifficulty!)
+        )?.move;
+        if (!move) throw new Error('AI_INVALID_RESULT');
+        square(move.from, 'from');
+        square(move.to, 'to');
+        // A malformed/illegal search result is recoverable; re-check again under commit lock.
+        if (this.decide(match, null, move.from, move.to, this.clock.now()).kind !== 'accept')
+          throw new Error('AI_ILLEGAL_RESULT');
+      } catch {
+        if (attempt === 1) continue;
+        await ordered(async () => {
+          const latest = await read();
+          if (latest)
+            emit(ServerEvent.AIError, {
+              matchId,
+              version,
+              side: latest.aiSide!,
+              retryable: true,
+              reasonCode: ErrorCode.AI_UNAVAILABLE,
+            });
+        });
+        return;
+      }
+      await ordered(async () => {
+        if (this.aiClosed) return;
+        // Do not retry this call: a transport failure may hide a successful transaction.
+        const result = await this.repository.commitMove(
+          matchId,
+          version,
+          { moveId: randomUUID(), actorType: 'AI', guestId: null, from: move.from, to: move.to },
+          (latest, now) =>
+            latest.mode === 'PVE' && latest.aiSide === match.aiSide && latest.turn === match.aiSide
+              ? this.decide(latest, null, move.from, move.to, now)
+              : { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN },
+          undefined,
+          undefined,
+          true,
+        );
+        if (result.status === 'rejected') {
+          if (result.timedOut || result.finalized) this.publishEnded(result.match);
+          return;
+        }
+        if (result.replayed) return;
+        emit(ServerEvent.MoveAccepted, this.movePayload(result.move));
+        const ended = this.gameEnded(result.match);
+        if (ended) emit(ServerEvent.GameEnded, ended);
+      }).catch(async () => {
+        this.logger.warn('AI_COMMIT_UNCERTAIN', { matchId, diagnostic: 'database' });
+        // Read only: never re-submit an ambiguously committed transaction.
+        await ordered(async () => {
+          const latest = await read();
+          if (latest)
+            emit(ServerEvent.AIError, {
+              matchId,
+              version,
+              side: latest.aiSide!,
+              retryable: true,
+              reasonCode: ErrorCode.AI_UNAVAILABLE,
+            });
+        });
+      });
+      return;
+    }
+  }
 
   constructor(
     private readonly repository: MatchRepository,
     private readonly clock: ClockService,
+    private readonly ai?: AiWorkerService,
   ) {}
+
+  async createAIMatch(
+    guestId: string,
+    request: CreateAIMatchRequest | undefined,
+  ): Promise<MatchSnapshot> {
+    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    const invalidOption = (field: string, allowed: readonly unknown[]): never => {
+      throw new DomainException(ErrorCode.VALIDATION_FAILED, undefined, undefined, {
+        field,
+        allowed,
+      });
+    };
+    const requestedControl = request?.timeControl;
+    if (!isTimeControlPreset(requestedControl))
+      return invalidOption('timeControl', TIME_CONTROL_PRESETS);
+    const timeControl = {
+      initialMinutes: requestedControl.initialMinutes,
+      incrementSeconds: requestedControl.incrementSeconds,
+    };
+    const preferredSide = SIDE_PREFERENCES.find((value) => value === request?.preferredSide);
+    if (!preferredSide) return invalidOption('preferredSide', SIDE_PREFERENCES);
+    const difficulty = AI_DIFFICULTIES.find((value) => value === request?.difficulty);
+    if (!difficulty) return invalidOption('difficulty', AI_DIFFICULTIES);
+
+    const human =
+      preferredSide === 'RANDOM' ? (randomInt(2) === 0 ? 'RED' : 'BLACK') : preferredSide;
+    const aiSide = human === 'RED' ? 'BLACK' : 'RED';
+    const initial = createInitialPosition();
+    const searchStartedAt = this.clock.now();
+    const unavailable = () => new DomainException(ErrorCode.AI_UNAVAILABLE);
+    // Probe Easy for a human-first match. A machine-first match searches at its chosen level.
+    let opening;
+    try {
+      opening = (await this.ai?.chooseMove(initial, aiSide === 'RED' ? difficulty : 'EASY'))?.move;
+    } catch {
+      throw unavailable();
+    }
+    if (!opening) throw unavailable();
+
+    const now = this.clock.now();
+    const startedAt = aiSide === 'RED' ? searchStartedAt : now;
+    const initialMs = timeControl.initialMinutes * 60_000;
+    let clocks = { redMs: initialMs, blackMs: initialMs, turnStartedAt: startedAt.toISOString() };
+    let position = initial;
+    let firstMove: Prisma.MoveUncheckedCreateWithoutMatchInput | undefined;
+    if (aiSide === 'RED') {
+      const { from, to } = opening;
+      const piece = getPiece(initial.board, from);
+      if (
+        piece?.side !== aiSide ||
+        !generateLegalMoves(initial.board, from).some(
+          (target) => target.file === to.file && target.rank === to.rank,
+        )
+      )
+        throw unavailable();
+      const running = { status: 'IN_PROGRESS', turn: aiSide, clocks, timeControl } as const;
+      if (this.clock.expired(running, now)) throw unavailable();
+      clocks = this.clock.afterMove(running, now);
+      position = {
+        board: setPiece(setPiece(initial.board, from, null), to, piece),
+        turn: 'BLACK',
+      };
+      const capture = getPiece(initial.board, to);
+      firstMove = {
+        moveId: randomUUID(),
+        ply: 1,
+        version: 1,
+        actorType: 'AI',
+        fromSquare: { ...from },
+        toSquare: { ...to },
+        ...(capture ? { capture: { ...capture } } : {}),
+        clockAfter: { ...clocks },
+        fen: toFen(position),
+        stateHash: stateHash(position),
+        checkState: evaluateGameEnd(position).checkState,
+        createdAt: now,
+      };
+    }
+    return this.repository.createAIMatch(
+      {
+        mode: 'PVE',
+        redGuestId: human === 'RED' ? guestId : null,
+        blackGuestId: human === 'BLACK' ? guestId : null,
+        aiSide,
+        aiDifficulty: difficulty,
+        timeControl,
+        turn: position.turn,
+        version: firstMove ? 1 : 0,
+        snapshot: {
+          board: position.board.map((cell) => (cell ? { ...cell } : null)),
+          turn: position.turn,
+        },
+        clocks,
+        createdAt: startedAt,
+        ...(firstMove ? { moves: { create: firstMove } } : {}),
+      },
+      (tx, match) => this.buildSnapshot(tx, match, now),
+    );
+  }
 
   /** Lock-free pre-filter; checkTimeout re-checks each candidate under the row lock. */
   async expiredMatchIds(): Promise<string[]> {
@@ -80,7 +371,10 @@ export class MatchService {
     try {
       return this.clock.expired(match, now);
     } catch {
-      this.logger.warn(`Clock timeout pre-filter skipped matchId=${match.matchId}`);
+      this.logger.warn('CLOCK_ROW_INVALID', {
+        matchId: match.matchId,
+        reasonCode: 'CLOCK_ROW_INVALID',
+      });
       return false;
     }
   }
@@ -92,24 +386,24 @@ export class MatchService {
     return result;
   }
 
-  private publishEnded(match: Match): void {
-    const payload = this.gameEnded(match);
+  private publishEnded(match: SettledMatch): void {
+    const payload = this.endPublication(match);
     if (payload) this.endEvents.emit('ended', payload);
   }
 
   private async withDrawMatch<T>(
-    guestId: string,
+    actor: MatchActor,
     matchId: unknown,
     work: (tx: Prisma.TransactionClient, match: Match, side: Side, now: Date) => Promise<T>,
   ): Promise<T> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     const result = await this.repository.withLockedMatch(matchId, async (tx, match) => {
-      const side =
-        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      const side = playerSide(match, actor);
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       if (match.status !== 'IN_PROGRESS') throw new DomainException(ErrorCode.GAME_FINISHED);
       if (match.mode === 'PVE') throw new DomainException(ErrorCode.VALIDATION_FAILED);
       const now = this.clock.now();
@@ -125,9 +419,9 @@ export class MatchService {
     return result.value;
   }
 
-  offerDraw(guestId: string, request: DrawOfferRequest | undefined): Promise<DrawOfferPayload> {
+  offerDraw(actor: MatchActor, request: DrawOfferRequest | undefined): Promise<DrawOfferPayload> {
     return this.withDrawMatch<DrawOfferPayload>(
-      guestId,
+      actor,
       request?.matchId,
       async (tx, match, offeredBy) => {
         const version = request!.version;
@@ -145,11 +439,11 @@ export class MatchService {
   }
 
   answerDraw(
-    guestId: string,
+    actor: MatchActor,
     request: DrawResponseRequest | undefined,
-  ): Promise<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }> {
-    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: GameEndedPayload | null }>(
-      guestId,
+  ): Promise<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }> {
+    return this.withDrawMatch<{ offer: DrawOfferPayload; ended: MatchEndPublication | null }>(
+      actor,
       request?.matchId,
       async (tx, match, side, now) => {
         const { offerId, action } = request!;
@@ -170,23 +464,23 @@ export class MatchService {
         ))!;
         return {
           offer: { ...offer, status: 'ACCEPTED', version: ended.version },
-          ended: this.gameEnded(ended),
+          ended: this.endPublication(ended),
         };
       },
     );
   }
 
-  async resign(guestId: string, request: ResignRequest | undefined): Promise<GameEndedPayload> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  async resign(actor: MatchActor, request: ResignRequest | undefined): Promise<GameEndedPayload> {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     if (!Number.isSafeInteger(request.version) || request.version < 0) invalid('version');
 
     const result = await this.repository.withLockedMatch(request.matchId, async (tx, match) => {
-      const side =
-        match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+      const side = playerSide(match, actor);
       if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
+      setVerifiedMatchId(match.matchId);
       const winner = side === 'RED' ? 'BLACK' : 'RED';
       if (match.status === 'FINISHED') {
         if (match.endReason === 'RESIGN' && match.winner === winner) {
@@ -257,16 +551,17 @@ export class MatchService {
     if (ended) this.publishEnded(ended);
   }
 
-  async getSnapshot(guestId: string, matchId: unknown): Promise<MatchSnapshot> {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  async getSnapshot(actor: MatchActor, matchId: unknown): Promise<MatchSnapshot> {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
     let ended: Match | null = null;
     const snapshot = await this.repository.withLockedMatch(matchId, async (tx, match) => {
-      if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+      if (!playerSide(match, actor)) {
         throw new DomainException(ErrorCode.ACCESS_DENIED);
       }
+      setVerifiedMatchId(match.matchId);
       const now = this.clock.now();
       ended = await this.repository.timeoutLocked(tx, match, now);
       return this.buildSnapshot(tx, ended ?? match, now);
@@ -276,7 +571,7 @@ export class MatchService {
   }
 
   async resumeMatch(
-    guestId: string,
+    actor: MatchActor,
     request: JoinMatchRequest | undefined,
   ): Promise<{
     snapshot: JoinMatchResult;
@@ -285,7 +580,7 @@ export class MatchService {
     opponentConnection?: ConnectionStatePayload;
   }> {
     const denied = () => new DomainException(ErrorCode.ACCESS_DENIED);
-    if (!guestId) throw denied();
+    if (!actor) throw denied();
     const matchId = request?.matchId;
     if (typeof matchId !== 'string' || !UUID.test(matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
@@ -295,8 +590,7 @@ export class MatchService {
     const result = await this.repository.withLockedMatch(
       matchId,
       async (tx, match) => {
-        const side =
-          match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+        const side = playerSide(match, actor);
         if (!side) throw denied();
         const now = this.clock.now();
         const seat = match.roomId
@@ -304,7 +598,8 @@ export class MatchService {
               where: { roomId_side: { roomId: match.roomId, side } },
             })
           : null;
-        if (match.roomId && seat?.guestId !== guestId) throw denied();
+        if (match.roomId && seat?.guestId !== guestOf(actor)) throw denied();
+        setVerifiedMatchId(match.matchId);
         // Validate the cursor before making any persistent change.
         if (!Number.isSafeInteger(afterPly) || afterPly < 0 || request?.afterPly === null)
           invalid('afterPly');
@@ -381,7 +676,11 @@ export class MatchService {
           orderBy: { ply: 'asc' },
         });
         return {
-          snapshot: { ...snapshot, history: moves.map((move) => this.movePayload(move)) },
+          snapshot: {
+            ...snapshot,
+            ...(match.mode === 'PVP_RANKED' ? { mySide: side } : {}),
+            history: moves.map((move) => this.movePayload(move)),
+          },
           roomId: match.roomId,
           connectionChange,
           opponentConnection,
@@ -399,15 +698,43 @@ export class MatchService {
     now: Date,
     lastMove?: Move | null,
   ): Promise<MatchSnapshot> {
-    const players = await tx.guestSession.findMany({
-      where: {
-        guestId: {
-          in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
-        },
-      },
-      select: { guestId: true, nickname: true },
-    });
-    const player = (id: string | null) => {
+    const ranked = match.mode === 'PVP_RANKED';
+    const accounts = ranked
+      ? await tx.account.findMany({
+          where: {
+            accountId: {
+              in: [match.redAccountId, match.blackAccountId].filter(
+                (id): id is string => id !== null,
+              ),
+            },
+          },
+          select: { accountId: true, nickname: true },
+        })
+      : [];
+    const players = ranked
+      ? []
+      : await tx.guestSession.findMany({
+          where: {
+            guestId: {
+              in: [match.redGuestId, match.blackGuestId].filter((id): id is string => id !== null),
+            },
+          },
+          select: { guestId: true, nickname: true },
+        });
+    const ai =
+      match.mode === 'PVE' && match.aiSide && match.aiDifficulty
+        ? { side: match.aiSide, difficulty: match.aiDifficulty }
+        : null;
+    const player = (side: Side, id: string | null) => {
+      if (ai?.side === side)
+        return { guestId: `ai:${match.matchId}`, nickname: AI_NAME[ai.difficulty] };
+      if (ranked) {
+        const accountId = side === 'RED' ? match.redAccountId : match.blackAccountId;
+        const account = accounts.find((entry) => entry.accountId === accountId);
+        if (!account) throw new Error('Match is missing an account');
+        // The shared MatchPlayer field is an opaque display key, never a credential.
+        return { guestId: `ranked:${match.matchId}:${side}`, nickname: account.nickname };
+      }
       const found = players.find((entry) => entry.guestId === id);
       if (!found) throw new Error('Match is missing a player');
       return found;
@@ -422,13 +749,17 @@ export class MatchService {
     const position = match.snapshot as unknown as Position;
     const clocks = this.clock.remaining(match, now);
     const drawOffer = openDrawOffer(match);
+    const settlement =
+      match.mode === 'PVP_RANKED' && match.status === 'FINISHED'
+        ? await tx.ratingSettlement.findUnique({ where: { matchId: match.matchId } })
+        : null;
     return {
       matchId: match.matchId,
       mode: match.mode,
       version: match.version,
       status: match.status,
       timeControl: match.timeControl as unknown as TimeControl,
-      players: { RED: player(match.redGuestId), BLACK: player(match.blackGuestId) },
+      players: { RED: player('RED', match.redGuestId), BLACK: player('BLACK', match.blackGuestId) },
       turn: match.turn,
       fen: toFen(position),
       stateHash: stateHash(position),
@@ -439,7 +770,9 @@ export class MatchService {
       ply: last?.ply ?? 0,
       clocks: { redMs: clocks.redMs, blackMs: clocks.blackMs },
       serverTime: now.toISOString(),
+      ...(ai ? { ai } : {}),
       ...(drawOffer ? { drawOffer } : {}),
+      ...(settlement ? { ratingChanges: ratingPayload(settlement).players } : {}),
       result:
         match.status === 'FINISHED' && match.endReason
           ? { winner: match.winner, endReason: match.endReason }
@@ -447,9 +780,9 @@ export class MatchService {
     };
   }
 
-  /** The gateway supplies the authenticated guest, never an identity from the request body. */
-  async submitMove(guestId: string, request: SubmitMoveRequest | undefined) {
-    if (!guestId) throw new DomainException(ErrorCode.ACCESS_DENIED);
+  /** The gateway supplies the authenticated player, never an identity from the request body. */
+  async submitMove(actor: MatchActor, request: SubmitMoveRequest | undefined) {
+    if (!actor) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (typeof request?.matchId !== 'string' || !UUID.test(request.matchId)) {
       throw new DomainException(ErrorCode.NOT_FOUND);
     }
@@ -461,12 +794,20 @@ export class MatchService {
     const result = await this.repository.commitMove(
       request.matchId,
       request.version,
-      { moveId: request.moveId, guestId, actorType: 'HUMAN', from, to },
-      (match, now) => this.decide(match, guestId, from, to, now),
+      {
+        moveId: request.moveId,
+        guestId: guestOf(actor),
+        accountId: typeof actor === 'string' ? undefined : actor.accountId,
+        actorType: 'HUMAN',
+        from,
+        to,
+      },
+      (match, now) => this.decide(match, actor, from, to, now),
       (match) => {
-        if (match.redGuestId !== guestId && match.blackGuestId !== guestId) {
+        if (!playerSide(match, actor)) {
           throw new DomainException(ErrorCode.ACCESS_DENIED);
         }
+        setVerifiedMatchId(match.matchId);
       },
       async (tx, match, now) => {
         snapshot = await this.buildSnapshot(tx, match, now);
@@ -484,11 +825,17 @@ export class MatchService {
     // Rebuild retries entirely from the persisted move, even if the match has advanced.
     const payload = this.movePayload(result.move);
     // A retry never ends the match again: GameEnded is sent once, with the first commit.
-    const ended = result.replayed ? null : this.gameEnded(result.match);
+    const ended = result.replayed ? null : this.endPublication(result.match);
     return {
       payload,
       replayed: result.replayed,
       ended,
+      ...(!result.replayed &&
+      result.match.mode === 'PVE' &&
+      result.match.status === 'IN_PROGRESS' &&
+      result.match.turn === result.match.aiSide
+        ? { aiTurn: { matchId: result.match.matchId, version: result.match.version } }
+        : {}),
       ...(result.expiredOffer ? { expiredOffer: result.expiredOffer } : {}),
     };
   }
@@ -516,6 +863,11 @@ export class MatchService {
   }
 
   /** The GameEnded payload when `match` is finished, built from the committed row. */
+  private endPublication(match: SettledMatch): MatchEndPublication | null {
+    const ended = this.gameEnded(match);
+    return ended && match.ratingUpdate ? { ...ended, ratingUpdate: match.ratingUpdate } : ended;
+  }
+
   private gameEnded(match: Match): GameEndedPayload | null {
     if (match.status !== 'FINISHED' || !match.endReason || !match.endedAt) return null;
     const clocks = match.clocks as unknown as ClockState;
@@ -529,8 +881,16 @@ export class MatchService {
     };
   }
 
-  private decide(match: Match, guestId: string, from: Square, to: Square, now: Date): MoveDecision {
-    const side = match.redGuestId === guestId ? 'RED' : 'BLACK';
+  private decide(
+    match: Match,
+    actor: MatchActor | null,
+    from: Square,
+    to: Square,
+    now: Date,
+  ): MoveDecision {
+    // A null actor means the engine is moving for the match's AI side.
+    const side = actor === null ? match.aiSide : playerSide(match, actor);
+    if (!side) throw new DomainException(ErrorCode.ACCESS_DENIED);
     if (match.turn !== side) return { kind: 'reject', code: ErrorCode.NOT_YOUR_TURN };
     const position = match.snapshot as unknown as Position;
     if (position.turn !== match.turn) throw new Error('Stored position turn does not match match');
