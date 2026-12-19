@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ErrorCode,
   isMoveRejection,
@@ -13,6 +13,7 @@ import {
   type GameEndedPayload,
   type GameMode,
   type JoinMatchResult,
+  type MatchFoundPayload,
   type MatchSnapshot,
   type MoveAcceptedPayload,
   type PlayerRatingChange,
@@ -45,6 +46,7 @@ import { ConnectionBanner } from '../components/match/ConnectionBanner';
 import { PlayerPanel, type CapturedPiece } from '../components/match/PlayerPanel';
 import { ResultDialog } from '../components/match/ResultDialog';
 import { describeResult } from '../match/matchResult';
+import { rankedEntryOf, type SeatHint } from '../match/rankedEntry';
 import { TurnStatusBar } from '../components/match/TurnStatusBar';
 import { ApiRequestError } from '../lib/errors';
 import { paths } from '../routes';
@@ -165,6 +167,14 @@ function timeControlText({ initialMinutes, incrementSeconds }: TimeControl): str
     : `${initialMinutes} phút, không cộng giờ`;
 }
 
+function matchFoundMessage({ mySide, opponent }: MatchFoundPayload): string {
+  const seat = mySide ? `Bạn chơi ${SIDE_NAME[mySide]}. ` : '';
+  const rival = opponent
+    ? `Đối thủ: ${opponent.nickname ?? 'Kỳ thủ ẩn danh'} (${opponent.elo} Elo).`
+    : 'Ván đấu bắt đầu.';
+  return seat + rival;
+}
+
 const squareText = (sq: Square) => `cột ${sq.file + 1}, hàng ${sq.rank + 1}`;
 
 function lastMoveAnnouncement(match: MatchState): string {
@@ -186,6 +196,13 @@ export function MatchPage() {
   const toast = useOptionalToast();
   const sessionReady = useSessionStore((s) => s.status === 'ready');
   const guestId = useSessionStore((s) => s.session?.guestId);
+  const matchFound = rankedEntryOf(useLocation().state, matchId);
+  const [joinedSeat, setJoinedSeat] = useState<SeatHint | null>(null);
+  const seatHint = joinedSeat?.matchId === matchId ? joinedSeat.side : matchFound?.mySide;
+  const ownSide = useCallback(
+    (state: MatchState) => (seatHint === undefined ? sideOf(state, guestId) : seatHint),
+    [seatHint, guestId],
+  );
   const connectionStatus = useConnectionStore((s) => s.status);
   const connected = connectionStatus === 'connected';
 
@@ -257,7 +274,7 @@ export function MatchPage() {
         return;
       }
       setDrawOffer((open) => (open?.offerId === offer.offerId ? null : open));
-      const mine = matchRef.current && sideOf(matchRef.current, guestId) === offer.offeredBy;
+      const mine = matchRef.current && ownSide(matchRef.current) === offer.offeredBy;
       if (offer.status === 'DECLINED' && mine) {
         toast?.show({
           title: 'Đối thủ đã từ chối lời mời hòa',
@@ -272,7 +289,7 @@ export function MatchPage() {
         });
       }
     },
-    [guestId, toast],
+    [ownSide, toast],
   );
 
   const acceptSnapshot = useCallback(
@@ -307,9 +324,9 @@ export function MatchPage() {
         return next;
       });
       const current = matchRef.current;
-      const ownSide = current ? sideOf(current, guestId) : null;
+      const seat = current ? ownSide(current) : null;
       // The server sends CONNECTED only on a real transition.
-      if (state.connectionState === 'CONNECTED' && ownSide && side === otherSide(ownSide)) {
+      if (state.connectionState === 'CONNECTED' && seat && side === otherSide(seat)) {
         toast?.show({
           title: 'Đối thủ đã kết nối lại',
           message: 'Ván đấu tiếp tục.',
@@ -317,7 +334,7 @@ export function MatchPage() {
         });
       }
     },
-    [toast, guestId],
+    [toast, ownSide],
   );
 
   const acceptAiThinking = useCallback((event: AIThinkingPayload) => {
@@ -345,14 +362,14 @@ export function MatchPage() {
       setRatingChanges(event.players);
       if (eloUpdatedRef.current) return;
       const current = matchRef.current;
-      const seat = current ? sideOf(current, guestId) : null;
+      const seat = current ? ownSide(current) : null;
       const account = useAccountStore.getState().account;
       if (seat && account) {
         eloUpdatedRef.current = true;
         useAccountStore.getState().setAccount({ ...account, elo: event.players[seat].ratingAfter });
       }
     },
-    [matchId, guestId],
+    [matchId, ownSide],
   );
 
   // ConnectionState events missed while offline are not replayed, so a deadline kept from
@@ -405,7 +422,9 @@ export function MatchPage() {
     const afterPly = current?.matchId === matchId ? current.history.length : undefined;
     withSession(() => getServices().match.joinMatch(matchId, afterPly))
       .then((result) => {
-        if (active) acceptSnapshot(result);
+        if (!active) return;
+        if (result.mode === 'PVP_RANKED') setJoinedSeat({ matchId, side: result.mySide ?? null });
+        acceptSnapshot(result);
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -424,7 +443,18 @@ export function MatchPage() {
     return () => clearTimeout(timer);
   }, [hasMatch, connected, failure, resync]);
 
-  const mySide = match ? sideOf(match, guestId) : null;
+  const announcedMatchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!matchFound || announcedMatchRef.current === matchFound.matchId) return;
+    announcedMatchRef.current = matchFound.matchId;
+    toast?.show({
+      title: 'Đã tìm thấy đối thủ',
+      message: matchFoundMessage(matchFound),
+      variant: 'success',
+    });
+  }, [matchFound, toast]);
+
+  const mySide = match ? ownSide(match) : null;
   const viewSide = mySide ?? 'RED';
   const bottomSide = flipped ? otherSide(viewSide) : viewSide;
   const submitting = pending !== null;

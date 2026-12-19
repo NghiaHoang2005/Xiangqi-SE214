@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Badge, Button } from '../components/ui';
 import { errorCodeOf, errorView } from '../lib/errorMessages';
+import { rankedEntryState } from '../match/rankedEntry';
 import { paths } from '../routes';
 import { getServices } from '../services';
 import { withSession } from '../session/bootstrap';
@@ -60,14 +61,14 @@ export function RankedPage() {
     setTicket(next);
   };
 
-  // Subscribe to MatchFound while mounted; navigate as soon as a match is paired.
+  // The match page orients the board from MatchFound until its JoinMatch Ack arrives.
   useEffect(() => {
     const off = getServices().ranked.onMatchFound((found: MatchFoundPayload) => {
       if (!found.matchId || matchedRef.current) return;
       matchedRef.current = true;
       setActiveTicket(null);
       setPhase('matched');
-      navigate(paths.match(found.matchId));
+      navigate(paths.match(found.matchId), { state: rankedEntryState(found) });
     });
     return off;
   }, [navigate]);

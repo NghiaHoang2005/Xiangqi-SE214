@@ -74,6 +74,8 @@ describe('mock ranked queue', () => {
     const snapshot = await p1.match.joinMatch(found1[0]!.matchId);
     expect(snapshot.mode).toBe('PVP_RANKED');
     expect(snapshot.timeControl).toEqual({ initialMinutes: 10, incrementSeconds: 5 });
+    expect(snapshot.mySide).toBe(found1[0]!.mySide);
+    expect((await p2.match.joinMatch(found2[0]!.matchId)).mySide).toBe(found2[0]!.mySide);
   });
 
   it('widens Elo window over time and cancels without creating a match (A2)', async () => {
