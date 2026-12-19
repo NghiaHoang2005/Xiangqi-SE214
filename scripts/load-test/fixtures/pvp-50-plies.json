@@ -1,0 +1,421 @@
+{
+  "description": "50-ply legal Xiangqi game verified against @xiangqi/rules for SCRUM-222 / US-47 load testing (all 7 piece types, 7 captures, 1 check + evasion, IN_PROGRESS at ply 50).",
+  "initialFen": "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w",
+  "expectedFinalFen": "4kab2/4a4/2n1b2rc/1r6p/p2P1n3/P3PN3/1R6P/B1N4RC/4A4/5KB2 w",
+  "expectedFinalStateHash": "210f69354396db98e70aa52f545a36640c5ea0ea91ca43a98a58f29cbebeb041",
+  "thresholds": {
+    "rttP95Ms": 100,
+    "submitMoveAcceptedP95Ms": 500,
+    "reconnectP95Ms": 2000,
+    "aiTurnP95Ms": 2000
+  },
+  "moves": [
+    {
+      "ply": 1,
+      "side": "RED",
+      "from": { "file": 1, "rank": 2 },
+      "to": { "file": 4, "rank": 2 },
+      "note": "Red central cannon"
+    },
+    {
+      "ply": 2,
+      "side": "BLACK",
+      "from": { "file": 7, "rank": 9 },
+      "to": { "file": 6, "rank": 7 },
+      "note": "Black screen horse"
+    },
+    {
+      "ply": 3,
+      "side": "RED",
+      "from": { "file": 7, "rank": 0 },
+      "to": { "file": 6, "rank": 2 },
+      "note": "Red right horse"
+    },
+    {
+      "ply": 4,
+      "side": "BLACK",
+      "from": { "file": 8, "rank": 9 },
+      "to": { "file": 7, "rank": 9 },
+      "note": "Black straight chariot"
+    },
+    {
+      "ply": 5,
+      "side": "RED",
+      "from": { "file": 8, "rank": 0 },
+      "to": { "file": 7, "rank": 0 },
+      "note": "Red straight chariot"
+    },
+    {
+      "ply": 6,
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 9 },
+      "to": { "file": 2, "rank": 7 },
+      "note": "Black left horse"
+    },
+    {
+      "ply": 7,
+      "side": "RED",
+      "from": { "file": 2, "rank": 3 },
+      "to": { "file": 2, "rank": 4 },
+      "note": "Red 3rd-file soldier"
+    },
+    {
+      "ply": 8,
+      "side": "BLACK",
+      "from": { "file": 2, "rank": 6 },
+      "to": { "file": 2, "rank": 5 },
+      "note": "Black 7th-file soldier"
+    },
+    {
+      "ply": 9,
+      "side": "RED",
+      "from": { "file": 2, "rank": 4 },
+      "to": { "file": 2, "rank": 5 },
+      "note": "Red soldier crosses river and captures"
+    },
+    {
+      "ply": 10,
+      "side": "BLACK",
+      "from": { "file": 2, "rank": 9 },
+      "to": { "file": 4, "rank": 7 },
+      "note": "Black elephant defends center"
+    },
+    {
+      "ply": 11,
+      "side": "RED",
+      "from": { "file": 1, "rank": 0 },
+      "to": { "file": 2, "rank": 2 },
+      "note": "Red left horse"
+    },
+    {
+      "ply": 12,
+      "side": "BLACK",
+      "from": { "file": 3, "rank": 9 },
+      "to": { "file": 4, "rank": 8 },
+      "note": "Black advisor up"
+    },
+    {
+      "ply": 13,
+      "side": "RED",
+      "from": { "file": 0, "rank": 3 },
+      "to": { "file": 0, "rank": 4 },
+      "note": "Red edge soldier advances"
+    },
+    {
+      "ply": 14,
+      "side": "BLACK",
+      "from": { "file": 7, "rank": 7 },
+      "to": { "file": 8, "rank": 7 },
+      "note": "Black cannon slides right"
+    },
+    {
+      "ply": 15,
+      "side": "RED",
+      "from": { "file": 7, "rank": 2 },
+      "to": { "file": 8, "rank": 2 },
+      "note": "Red cannon slides right"
+    },
+    {
+      "ply": 16,
+      "side": "BLACK",
+      "from": { "file": 7, "rank": 9 },
+      "to": { "file": 7, "rank": 5 },
+      "note": "Black chariot to river bank"
+    },
+    {
+      "ply": 17,
+      "side": "RED",
+      "from": { "file": 7, "rank": 0 },
+      "to": { "file": 7, "rank": 4 },
+      "note": "Red chariot to river bank"
+    },
+    {
+      "ply": 18,
+      "side": "BLACK",
+      "from": { "file": 6, "rank": 6 },
+      "to": { "file": 6, "rank": 5 },
+      "note": "Black soldier advances"
+    },
+    {
+      "ply": 19,
+      "side": "RED",
+      "from": { "file": 6, "rank": 3 },
+      "to": { "file": 6, "rank": 4 },
+      "note": "Red soldier advances"
+    },
+    {
+      "ply": 20,
+      "side": "BLACK",
+      "from": { "file": 0, "rank": 9 },
+      "to": { "file": 1, "rank": 9 },
+      "note": "Black left chariot develops"
+    },
+    {
+      "ply": 21,
+      "side": "RED",
+      "from": { "file": 2, "rank": 0 },
+      "to": { "file": 0, "rank": 2 },
+      "note": "Red elephant to edge"
+    },
+    {
+      "ply": 22,
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 7 },
+      "to": { "file": 1, "rank": 4 },
+      "note": "Black cannon crosses river"
+    },
+    {
+      "ply": 23,
+      "side": "RED",
+      "from": { "file": 0, "rank": 0 },
+      "to": { "file": 1, "rank": 0 },
+      "note": "Red left chariot develops"
+    },
+    {
+      "ply": 24,
+      "side": "BLACK",
+      "from": { "file": 6, "rank": 5 },
+      "to": { "file": 6, "rank": 4 },
+      "note": "Black soldier captures soldier"
+    },
+    {
+      "ply": 25,
+      "side": "RED",
+      "from": { "file": 4, "rank": 2 },
+      "to": { "file": 4, "rank": 6 },
+      "note": "Red cannon captures central soldier"
+    },
+    {
+      "ply": 26,
+      "side": "BLACK",
+      "from": { "file": 6, "rank": 7 },
+      "to": { "file": 4, "rank": 6 },
+      "note": "Black horse captures cannon"
+    },
+    {
+      "ply": 27,
+      "side": "RED",
+      "from": { "file": 7, "rank": 4 },
+      "to": { "file": 6, "rank": 4 },
+      "note": "Red chariot captures soldier"
+    },
+    {
+      "ply": 28,
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 4 },
+      "to": { "file": 4, "rank": 4 },
+      "note": "Black cannon centers with CHECK"
+    },
+    {
+      "ply": 29,
+      "side": "RED",
+      "from": { "file": 5, "rank": 0 },
+      "to": { "file": 4, "rank": 1 },
+      "note": "Red advisor interposes to evade check"
+    },
+    {
+      "ply": 30,
+      "side": "BLACK",
+      "from": { "file": 4, "rank": 4 },
+      "to": { "file": 4, "rank": 1 },
+      "note": "Black cannon captures advisor"
+    },
+    {
+      "ply": 31,
+      "side": "RED",
+      "from": { "file": 3, "rank": 0 },
+      "to": { "file": 4, "rank": 1 },
+      "note": "Red advisor captures cannon"
+    },
+    {
+      "ply": 32,
+      "side": "BLACK",
+      "from": { "file": 4, "rank": 9 },
+      "to": { "file": 3, "rank": 9 },
+      "note": "Black general shifts in palace"
+    },
+    {
+      "ply": 33,
+      "side": "RED",
+      "from": { "file": 4, "rank": 0 },
+      "to": { "file": 5, "rank": 0 },
+      "note": "Red general shifts in palace"
+    },
+    {
+      "ply": 34,
+      "side": "BLACK",
+      "from": { "file": 4, "rank": 6 },
+      "to": { "file": 6, "rank": 7 },
+      "note": "Black horse retreats"
+    },
+    {
+      "ply": 35,
+      "side": "RED",
+      "from": { "file": 2, "rank": 5 },
+      "to": { "file": 3, "rank": 5 },
+      "note": "Red crossed soldier moves horizontally"
+    },
+    {
+      "ply": 36,
+      "side": "BLACK",
+      "from": { "file": 7, "rank": 5 },
+      "to": { "file": 7, "rank": 6 },
+      "note": "Black chariot pulls back"
+    },
+    {
+      "ply": 37,
+      "side": "RED",
+      "from": { "file": 6, "rank": 4 },
+      "to": { "file": 7, "rank": 4 },
+      "note": "Red chariot shifts right"
+    },
+    {
+      "ply": 38,
+      "side": "BLACK",
+      "from": { "file": 8, "rank": 7 },
+      "to": { "file": 8, "rank": 8 },
+      "note": "Black cannon pulls back"
+    },
+    {
+      "ply": 39,
+      "side": "RED",
+      "from": { "file": 8, "rank": 2 },
+      "to": { "file": 8, "rank": 1 },
+      "note": "Red cannon pulls back"
+    },
+    {
+      "ply": 40,
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 9 },
+      "to": { "file": 1, "rank": 6 },
+      "note": "Black chariot advances"
+    },
+    {
+      "ply": 41,
+      "side": "RED",
+      "from": { "file": 1, "rank": 0 },
+      "to": { "file": 1, "rank": 3 },
+      "note": "Red chariot advances"
+    },
+    {
+      "ply": 42,
+      "side": "BLACK",
+      "from": { "file": 0, "rank": 6 },
+      "to": { "file": 0, "rank": 5 },
+      "note": "Black edge soldier advances"
+    },
+    {
+      "ply": 43,
+      "side": "RED",
+      "from": { "file": 4, "rank": 3 },
+      "to": { "file": 4, "rank": 4 },
+      "note": "Red central soldier advances"
+    },
+    {
+      "ply": 44,
+      "side": "BLACK",
+      "from": { "file": 8, "rank": 8 },
+      "to": { "file": 8, "rank": 7 },
+      "note": "Black cannon steps forward"
+    },
+    {
+      "ply": 45,
+      "side": "RED",
+      "from": { "file": 8, "rank": 1 },
+      "to": { "file": 8, "rank": 2 },
+      "note": "Red cannon steps forward"
+    },
+    {
+      "ply": 46,
+      "side": "BLACK",
+      "from": { "file": 7, "rank": 6 },
+      "to": { "file": 7, "rank": 7 },
+      "note": "Black chariot retreats"
+    },
+    {
+      "ply": 47,
+      "side": "RED",
+      "from": { "file": 7, "rank": 4 },
+      "to": { "file": 7, "rank": 2 },
+      "note": "Red chariot retreats"
+    },
+    {
+      "ply": 48,
+      "side": "BLACK",
+      "from": { "file": 6, "rank": 7 },
+      "to": { "file": 5, "rank": 5 },
+      "note": "Black horse leaps to center"
+    },
+    {
+      "ply": 49,
+      "side": "RED",
+      "from": { "file": 6, "rank": 2 },
+      "to": { "file": 5, "rank": 4 },
+      "note": "Red horse leaps to center"
+    },
+    {
+      "ply": 50,
+      "side": "BLACK",
+      "from": { "file": 3, "rank": 9 },
+      "to": { "file": 4, "rank": 9 },
+      "note": "Black general returns to center"
+    }
+  ],
+  "extensionCycle": [
+    {
+      "side": "RED",
+      "from": { "file": 1, "rank": 3 },
+      "to": { "file": 1, "rank": 2 },
+      "note": "Red chariot retreats one rank"
+    },
+    {
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 6 },
+      "to": { "file": 1, "rank": 7 },
+      "note": "Black chariot retreats one rank"
+    },
+    {
+      "side": "RED",
+      "from": { "file": 1, "rank": 2 },
+      "to": { "file": 1, "rank": 3 },
+      "note": "Red chariot advances one rank"
+    },
+    {
+      "side": "BLACK",
+      "from": { "file": 1, "rank": 7 },
+      "to": { "file": 1, "rank": 6 },
+      "note": "Black chariot advances one rank"
+    }
+  ],
+  "aiOpeningMoves": [
+    {
+      "from": { "file": 1, "rank": 2 },
+      "to": { "file": 4, "rank": 2 },
+      "note": "Left central cannon"
+    },
+    {
+      "from": { "file": 7, "rank": 2 },
+      "to": { "file": 4, "rank": 2 },
+      "note": "Right central cannon"
+    },
+    { "from": { "file": 7, "rank": 0 }, "to": { "file": 6, "rank": 2 }, "note": "Right horse" },
+    { "from": { "file": 1, "rank": 0 }, "to": { "file": 2, "rank": 2 }, "note": "Left horse" },
+    {
+      "from": { "file": 2, "rank": 3 },
+      "to": { "file": 2, "rank": 4 },
+      "note": "3rd-file soldier"
+    },
+    {
+      "from": { "file": 6, "rank": 3 },
+      "to": { "file": 6, "rank": 4 },
+      "note": "7th-file soldier"
+    },
+    {
+      "from": { "file": 0, "rank": 3 },
+      "to": { "file": 0, "rank": 4 },
+      "note": "1st-file soldier"
+    },
+    { "from": { "file": 2, "rank": 0 }, "to": { "file": 4, "rank": 2 }, "note": "Left elephant" },
+    { "from": { "file": 6, "rank": 0 }, "to": { "file": 4, "rank": 2 }, "note": "Right elephant" }
+  ]
+}

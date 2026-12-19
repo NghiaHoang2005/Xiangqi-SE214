@@ -8,8 +8,21 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['apps/server/**/*.{ts,mjs}', 'packages/**/*.ts'],
+    files: ['apps/server/**/*.{ts,mjs}', 'packages/**/*.ts', 'scripts/load-test/*.mjs'],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['scripts/load-test/k6/**/*.js'],
+    languageOptions: {
+      globals: {
+        __ENV: 'readonly',
+        __VU: 'readonly',
+        __ITER: 'readonly',
+        open: 'readonly',
+        console: 'readonly',
+        performance: 'readonly',
+      },
+    },
   },
   {
     files: ['apps/web/**/*.{ts,tsx}'],

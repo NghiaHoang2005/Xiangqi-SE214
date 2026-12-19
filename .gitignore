@@ -8,3 +8,4 @@ coverage/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+scripts/load-test/results/
