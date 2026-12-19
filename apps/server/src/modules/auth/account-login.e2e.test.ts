@@ -29,6 +29,8 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     process.env.ACCOUNT_TOKEN_SECRET = 'test-only-secret-with-at-least-32-bytes';
     process.env.ACCOUNT_ORIGIN = origin;
     process.env.ACCOUNT_COOKIE_INSECURE_LOCAL = 'false';
+    // The loopback test ingress represents the trusted proxy for the fixed client fixtures.
+    process.env.TRUSTED_PROXY_CIDRS = '127.0.0.1/32';
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AccountClock)
       .useValue({ now: () => new Date(time) })
@@ -48,6 +50,7 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
       'ACCOUNT_TOKEN_SECRET',
       'ACCOUNT_ORIGIN',
       'ACCOUNT_COOKIE_INSECURE_LOCAL',
+      'TRUSTED_PROXY_CIDRS',
       'NODE_ENV',
     ]) {
       if (original[name] === undefined) delete process.env[name];
@@ -90,33 +93,107 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     expect(r.status).toBe(201);
   });
 
-  it('enforces HTTP lockout with fixed deadline and no cookies or token writes', async () => {
-    const before = await db.authToken.count();
-    for (let i = 0; i < 5; i++) {
-      const r = await request(
-        '/auth/login',
-        { email: email.toUpperCase(), password: 'wrong', remember: false },
-        '',
-        { 'x-forwarded-for': `198.51.100.${i}` },
-      );
-      expect(r.status).toBe(i === 4 ? 429 : 401);
-      expect(r.headers.get('set-cookie')).toBeNull();
-      if (i === 4)
-        expect(await r.json()).toEqual({
-          code: 'RATE_LIMITED',
-          message: 'RATE_LIMITED',
-          requestId: 'scrum201_test',
-          details: { retryAfterSeconds: 900 },
-        });
+  describe('SCRUM-204 login quotas over HTTP', () => {
+    const firstClient = '198.51.100.10';
+    const secondClient = '203.0.113.10';
+    const windowMs = 15 * 60 * 1000;
+
+    function advanceClock(elapsedMs: number) {
+      time = new Date(time.getTime() + elapsedMs);
     }
-    time = new Date(time.getTime() + 899999);
-    const blocked = await login();
-    expect(blocked.status).toBe(429);
-    expect((await blocked.json()).details.retryAfterSeconds).toBe(1);
-    expect(blocked.headers.get('set-cookie')).toBeNull();
-    expect(await db.authToken.count()).toBe(before);
-    time = new Date(time.getTime() + 1);
-    expect((await login()).status).toBe(200);
+
+    function loginFrom(clientIp: string, targetEmail: string, inputPassword = 'wrong-password') {
+      return request(
+        '/auth/login',
+        { email: targetEmail, password: inputPassword, remember: false },
+        '',
+        { 'x-forwarded-for': clientIp },
+      );
+    }
+
+    async function expectDenied(response: Response) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(await response.json()).toEqual({
+        code: 'ACCESS_DENIED',
+        message: 'ACCESS_DENIED',
+        requestId: 'scrum201_test',
+      });
+    }
+
+    async function expectLocked(response: Response, retryAfterSeconds = 900) {
+      expect(response.status).toBe(429);
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(await response.json()).toEqual({
+        code: 'RATE_LIMITED',
+        message: 'RATE_LIMITED',
+        requestId: 'scrum201_test',
+        details: { retryAfterSeconds },
+      });
+    }
+
+    it('locks a normalized account across client IPs until the fixed deadline', async () => {
+      const before = await db.authToken.count();
+      const variant = ` ${email.toUpperCase()} `;
+      for (const clientIp of [firstClient, secondClient]) {
+        await expectDenied(await loginFrom(clientIp, email));
+        await expectDenied(await loginFrom(clientIp, variant));
+      }
+      await expectLocked(await loginFrom(firstClient, variant));
+
+      advanceClock(windowMs - 1);
+      await expectLocked(await login(), 1);
+      expect(await db.authToken.count()).toBe(before);
+
+      advanceClock(1);
+      expect((await login()).status).toBe(200);
+    });
+
+    it('locks a shared client IP at five failures across different accounts', async () => {
+      const otherEmail = `${randomUUID()}@example.test`;
+      expect((await request('/auth/register', { email: otherEmail, password })).status).toBe(201);
+      for (const targetEmail of [email, otherEmail, email, otherEmail]) {
+        await expectDenied(await loginFrom(firstClient, targetEmail));
+      }
+      await expectLocked(await loginFrom(firstClient, otherEmail));
+      await expectLocked(await loginFrom(firstClient, email, password));
+      expect((await loginFrom(secondClient, email, password)).status).toBe(200);
+
+      advanceClock(windowMs);
+      expect((await loginFrom(firstClient, email, password)).status).toBe(200);
+    });
+
+    it('drops failures at the rolling window boundary and retains newer failures', async () => {
+      await expectDenied(await loginFrom(firstClient, email));
+      advanceClock(1_000);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await expectDenied(await loginFrom(firstClient, email));
+      }
+
+      advanceClock(windowMs - 1_000);
+      await expectDenied(await loginFrom(firstClient, email));
+      await expectLocked(await loginFrom(firstClient, email));
+    });
+
+    it('clears the account counter after success and retains the shared IP counter', async () => {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await expectDenied(await loginFrom(firstClient, email));
+      }
+      expect((await loginFrom(firstClient, email, password)).status).toBe(200);
+
+      await expectDenied(await loginFrom(secondClient, email));
+      await expectLocked(await loginFrom(firstClient, 'unregistered@example.test'));
+    });
+
+    it('returns the same credential and lock errors for known and unknown emails', async () => {
+      const unknownEmail = 'unregistered@example.test';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await expectDenied(await loginFrom(firstClient, email));
+        await expectDenied(await loginFrom(secondClient, unknownEmail));
+      }
+      await expectLocked(await loginFrom(firstClient, email));
+      await expectLocked(await loginFrom(secondClient, unknownEmail));
+    });
   });
 
   it('logs in a real registered account, normalizes email and exposes only AccountView', async () => {
@@ -414,12 +491,13 @@ describe.skipIf(!hasTestDb)('SCRUM-201 account HTTP and PostgreSQL rotation', ()
     const r = await login();
     const raw = refresh(r);
     const row = await db.authToken.findUniqueOrThrow({ where: { tokenHash: refreshHash(raw) } });
-    for (const extra of [
+    const rejectedHeaders: Record<string, string>[] = [
       { origin: 'https://evil.test' },
       { origin: '' },
       { 'sec-fetch-site': 'cross-site' },
       { 'content-type': 'text/plain' },
-    ]) {
+    ];
+    for (const extra of rejectedHeaders) {
       const rejected = await request('/auth/refresh', {}, `${REFRESH_COOKIE}=${raw}`, extra);
       expect(rejected.status).toBe(403);
       expect(rejected.headers.get('set-cookie')).toBeNull();
