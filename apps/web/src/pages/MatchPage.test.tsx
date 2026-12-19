@@ -71,11 +71,11 @@ async function actAs(services: Services) {
 }
 
 // A data router's navigate() builds a fetch Request, whose AbortSignal jsdom rejects on Node.
-function renderMatch(matchId: string) {
+function renderMatch(matchId: string, state?: unknown) {
   return render(
     <ToastProvider>
       <MemoryRouter
-        initialEntries={[`/match/${matchId}`]}
+        initialEntries={[{ pathname: `/match/${matchId}`, state }]}
         future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
         <Routes>
@@ -87,9 +87,9 @@ function renderMatch(matchId: string) {
   );
 }
 
-async function openAs(services: Services, matchId: string) {
+async function openAs(services: Services, matchId: string, state?: unknown) {
   await actAs(services);
-  const view = renderMatch(matchId);
+  const view = renderMatch(matchId, state);
   await screen.findByRole('region', { name: /Bàn cờ tướng/ });
   return view;
 }
@@ -1213,6 +1213,7 @@ describe('MatchPage against the AI (US-34)', () => {
     vi.spyOn(red.match, 'joinMatch').mockResolvedValueOnce({
       ...base,
       mode: 'PVP_RANKED',
+      mySide: 'RED',
     });
 
     await openAs(red, matchId);
@@ -1251,6 +1252,50 @@ describe('MatchPage against the AI (US-34)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Xem bàn cờ' }));
     expect(screen.getByText(/Elo mới:/)).toBeTruthy();
+  });
+
+  it('takes the ranked seat from the JoinMatch Ack, not the opaque player keys (SCRUM-213)', async () => {
+    const { black, matchId } = await startMatch();
+    const base = await black.match.joinMatch(matchId);
+    vi.spyOn(black.match, 'joinMatch').mockResolvedValue({
+      ...base,
+      mode: 'PVP_RANKED',
+      mySide: 'BLACK',
+      players: {
+        RED: { guestId: `ranked:${matchId}:RED`, nickname: 'Cao thủ' },
+        BLACK: { guestId: `ranked:${matchId}:BLACK`, nickname: 'Tôi' },
+      },
+    });
+
+    const { container } = await openAs(black, matchId);
+
+    expect(
+      container.querySelector('.xiangqi-board-container')?.getAttribute('data-orientation'),
+    ).toBe('BLACK');
+    expect(screen.getByRole('region', { name: 'Thông tin của bạn: Tôi' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Thông tin đối thủ: Cao thủ' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Xin thua/ })).toBeTruthy();
+  });
+
+  it('announces the opponent from the lobby MatchFound on arrival (SCRUM-213)', async () => {
+    const { black, matchId } = await startMatch();
+    await openAs(black, matchId, {
+      matchFound: {
+        matchId,
+        mySide: 'BLACK',
+        opponent: { nickname: 'Cao thủ', elo: 1234 },
+      },
+    });
+
+    expect(await screen.findByText('Đã tìm thấy đối thủ')).toBeTruthy();
+    expect(screen.getByText('Bạn chơi Phe Đen. Đối thủ: Cao thủ (1234 Elo).')).toBeTruthy();
+  });
+
+  it('ignores a MatchFound navigation state for another match', async () => {
+    const { red, matchId } = await startMatch();
+    await openAs(red, matchId, { matchFound: { matchId: 'other', mySide: 'BLACK' } });
+
+    expect(screen.queryByText('Đã tìm thấy đối thủ')).toBeNull();
   });
 
   it('does not show Elo change on non-ranked PVP match end (FR-40)', async () => {

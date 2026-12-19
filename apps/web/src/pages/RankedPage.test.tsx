@@ -129,11 +129,15 @@ describe('RankedPage', () => {
       bus.publish({
         type: 'MatchFound',
         accountId: 'acc-1',
-        payload: { matchId: 'ranked-match-1' },
+        payload: { matchId: 'ranked-match-1', mySide: 'RED' },
       });
     });
 
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/match/ranked-match-1'));
+    await waitFor(() =>
+      expect(mockNavigate).toHaveBeenCalledWith('/match/ranked-match-1', {
+        state: { matchFound: { matchId: 'ranked-match-1', mySide: 'RED' } },
+      }),
+    );
   });
 
   it('explains QUEUE_ALREADY_ACTIVE and lets the player cancel the active ticket', async () => {

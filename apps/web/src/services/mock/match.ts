@@ -595,7 +595,7 @@ export function createMockMatchService(opts: {
       await delay(opts.latencyMs);
       const guest = requireGuest();
       const { result, ended } = await withMatches(opts.storage, (matches) => {
-        const { match } = seatOf(matches, matchId, guest.guestId);
+        const { match, side } = seatOf(matches, matchId, guest.guestId);
         const at = now();
         const flagged = finishIfFlagged(match, at);
         const snapshot = snapshotOf(match, at);
@@ -606,7 +606,11 @@ export function createMockMatchService(opts: {
           .filter((move) => move.ply > afterPly)
           .sort((a, b) => a.ply - b.ply)
           .map((move) => structuredClone(move));
-        const result: JoinMatchResult = { ...snapshot, history };
+        const result: JoinMatchResult = {
+          ...snapshot,
+          ...(match.mode === 'PVP_RANKED' ? { mySide: side } : {}),
+          history,
+        };
         return { result, ended: flagged ? gameEndedOf(match) : null };
       });
       if (ended) await publishEnd(ended);
