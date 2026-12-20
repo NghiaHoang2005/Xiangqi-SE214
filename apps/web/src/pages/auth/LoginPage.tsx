@@ -2,6 +2,7 @@ import { INITIAL_ELO, isValidEmail, normalizeEmail, PASSWORD_MIN_LENGTH } from '
 import { useEffect, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, Dialog, useOptionalToast } from '../../components/ui';
+import { features } from '../../features';
 import { errorView } from '../../lib/errorMessages';
 import { ApiRequestError } from '../../lib/errors';
 import { paths } from '../../routes';
@@ -259,9 +260,11 @@ export function LoginPage() {
             <span className="is-desktop-inline">Ghi nhớ đăng nhập</span>
             <span className="is-mobile-inline">Ghi nhớ</span>
           </label>
-          <button type="button" className="auth-link-btn" onClick={() => setForgotOpen(true)}>
-            Quên mật khẩu?
-          </button>
+          {features.passwordReset && (
+            <button type="button" className="auth-link-btn" onClick={() => setForgotOpen(true)}>
+              Quên mật khẩu?
+            </button>
+          )}
         </div>
         <button type="submit" className="auth-submit" disabled={submitting || locked}>
           <IconSwords size={18} />
@@ -275,11 +278,13 @@ export function LoginPage() {
           )}
         </button>
       </form>
-      <ForgotPasswordDialog
-        open={forgotOpen}
-        initialEmail={email}
-        onClose={() => setForgotOpen(false)}
-      />
+      {features.passwordReset && (
+        <ForgotPasswordDialog
+          open={forgotOpen}
+          initialEmail={email}
+          onClose={() => setForgotOpen(false)}
+        />
+      )}
     </AuthShell>
   );
 }

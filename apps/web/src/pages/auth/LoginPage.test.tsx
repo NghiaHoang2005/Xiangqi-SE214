@@ -160,16 +160,8 @@ describe('LoginPage (US-39)', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Không kết nối được máy chủ');
   });
 
-  it('sends a reset request without telling whether the email exists', async () => {
-    const service = await mockWithAccount();
-    const reset = vi.spyOn(service, 'requestPasswordReset');
-    renderPage(service);
-    fill(/^Địa chỉ Email/, 'nobody@b.vn');
-    fireEvent.click(screen.getByRole('button', { name: 'Quên mật khẩu?' }));
-    const dialog = screen.getByRole('dialog', { name: 'Quên mật khẩu' });
-    expect((dialog.querySelector('#forgot-email') as HTMLInputElement).value).toBe('nobody@b.vn');
-    fireEvent.click(screen.getByRole('button', { name: 'Gửi hướng dẫn' }));
-    expect((await screen.findByText(/Nếu email này đã đăng ký/)).textContent).toBeTruthy();
-    expect(reset).toHaveBeenCalledWith({ email: 'nobody@b.vn' });
+  it('does not offer password reset while it is out of scope', async () => {
+    renderPage(await mockWithAccount());
+    expect(screen.queryByRole('button', { name: 'Quên mật khẩu?' })).toBeNull();
   });
 });

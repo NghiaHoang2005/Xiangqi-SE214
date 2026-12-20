@@ -48,17 +48,21 @@ describe('router', () => {
     [paths.history, 'Lịch sử ván'],
     [paths.replay('m1'), 'Xem lại ván'],
     [paths.login, 'Đăng nhập'],
-    [paths.resetPassword, 'Đặt lại mật khẩu'],
     [paths.register, 'Đăng ký tài khoản'],
     [paths.ranked, 'Đấu xếp hạng'],
     [paths.leaderboard, 'Bảng xếp hạng'],
-    [paths.profile, 'Hồ sơ kỳ thủ'],
   ])('renders %s', (path, heading) => {
     renderAt(path);
     // Prefix match: a page may extend its title (e.g. "Lịch sử ván đấu").
     expect(
       screen.getByRole('heading', { level: 1, name: (name) => name.startsWith(heading) }),
     ).toBeTruthy();
+  });
+
+  it.each([paths.resetPassword, paths.profile])('hides out-of-scope screen %s', (path) => {
+    renderAt(path);
+    expect(screen.getByRole('heading', { name: 'Không tìm thấy trang' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Hồ sơ Elo' })).toBeNull();
   });
 
   it('shows a not-found page for unknown paths', () => {

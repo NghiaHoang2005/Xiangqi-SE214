@@ -1,4 +1,5 @@
 import { createBrowserRouter, type RouteObject } from 'react-router-dom';
+import { features } from './features';
 import { AppLayout } from './layout/AppLayout';
 import {
   AiSetupPage,
@@ -31,11 +32,13 @@ export const routes: RouteObject[] = [
       { path: paths.history, element: <HistoryPage /> },
       { path: paths.replay(), element: <ReplayPage /> },
       { path: paths.login, element: <LoginPage /> },
-      { path: paths.resetPassword, element: <ResetPasswordPage /> },
+      ...(features.passwordReset
+        ? [{ path: paths.resetPassword, element: <ResetPasswordPage /> }]
+        : []),
       { path: paths.register, element: <RegisterPage /> },
       { path: paths.ranked, element: <RankedPage /> },
       { path: paths.leaderboard, element: <LeaderboardPage /> },
-      { path: paths.profile, element: <ProfilePage /> },
+      ...(features.eloHistory ? [{ path: paths.profile, element: <ProfilePage /> }] : []),
       { path: '*', element: <NotFoundPage /> },
     ],
   },

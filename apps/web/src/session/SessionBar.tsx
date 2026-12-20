@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, useOptionalToast } from '../components/ui';
+import { features } from '../features';
 import { loadAccountService } from '../services/account';
 import { useAccountStore } from '../stores/account';
 import type { GuestSession } from '../services';
@@ -12,7 +13,7 @@ export function guestDisplayName(session: Pick<GuestSession, 'guestId' | 'nickna
   return session.nickname ?? `Khách ${session.guestId.replace(/-/g, '').slice(0, 4).toUpperCase()}`;
 }
 
-/** Signed-in account (US-39): email, Elo and a way out. */
+/** Signed-in account (US-39): email and Elo, plus logout once the server has it. */
 function AccountBar() {
   const account = useAccountStore((s) => s.account)!;
   const toast = useOptionalToast();
@@ -36,9 +37,11 @@ function AccountBar() {
       <span className="session-bar-account" title={account.email}>
         {account.email} · {account.elo} Elo
       </span>
-      <Button variant="secondary" size="sm" onClick={() => void logout()} disabled={busy}>
-        Đăng xuất
-      </Button>
+      {features.logout && (
+        <Button variant="secondary" size="sm" onClick={() => void logout()} disabled={busy}>
+          Đăng xuất
+        </Button>
+      )}
     </span>
   );
 }
