@@ -13,7 +13,8 @@ import {
 import type { ErrorCode, GuestSessionView, ReplayMove, ReplayView } from '@xiangqi/shared';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { AccountTokens, ACCESS_COOKIE } from '../auth/account-tokens';
 import { AppModule } from '../../app.module';
 import { configureApp } from '../../bootstrap';
 import { PrismaService } from '../../database/prisma.service';
@@ -27,7 +28,15 @@ interface PlayedMove {
 type Guest = GuestSessionView & { cookie: string };
 type MatchSetup = Pick<
   Prisma.MatchUncheckedCreateInput,
-  'mode' | 'redGuestId' | 'blackGuestId' | 'aiSide' | 'aiDifficulty' | 'status' | 'winner'
+  | 'mode'
+  | 'redAccountId'
+  | 'blackAccountId'
+  | 'redGuestId'
+  | 'blackGuestId'
+  | 'aiSide'
+  | 'aiDifficulty'
+  | 'status'
+  | 'winner'
 >;
 
 const timeControl = { initialMinutes: 10, incrementSeconds: 5 };
@@ -208,6 +217,53 @@ describe.skipIf(!hasTestDb)('SCRUM-197 match replay (API E2E)', () => {
     expect(response.status).toBe(status);
     expect(await response.json()).toMatchObject({ code });
   }
+
+  it('uses account seats for ranked history and replay while retaining guest games', async () => {
+    onTestFinished(() => vi.unstubAllEnvs());
+    vi.stubEnv('ACCOUNT_TOKEN_SECRET', randomUUID());
+    const account = async (nickname: string) => {
+      const { accountId } = await db.account.create({
+        data: { nickname, emailNormalized: randomUUID() + '@example.org', passwordHash: 'unused' },
+      });
+      return { accountId, cookie: ACCESS_COOKIE + '=' + app.get(AccountTokens).sign(accountId) };
+    };
+    const [a, b, other] = await Promise.all(['Alice', 'Bob', 'Carol'].map(account));
+    const matchId = await seedMatch({
+      mode: 'PVP_RANKED',
+      redAccountId: a.accountId,
+      blackAccountId: b.accountId,
+      winner: 'BLACK',
+    });
+    const history = async (cookie: string, path = '') => {
+      const response = await fetch(baseUrl + '/api/history' + path, { headers: { cookie } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await history(b.cookie, '?mode=PVP_RANKED&outcome=WIN&q=alice')).toMatchObject({
+      total: 1,
+      items: [{ matchId, mySide: 'BLACK', outcome: 'WIN', opponent: { name: 'Alice' } }],
+    });
+    expect(await history(a.cookie, '/summary')).toMatchObject({ total: 1, losses: 1 });
+    expect((await history(a.cookie, '/export')).pgn).toContain('Bob');
+    expect(await history(a.cookie + '; ' + red.cookie)).toMatchObject({ total: 2 });
+    expect(await history(other.cookie)).toMatchObject({ total: 0 });
+    expect(await history(red.cookie, '?mode=PVP_RANKED')).toMatchObject({ total: 0 });
+    for (const [cookie, mySide] of [
+      [a.cookie, 'RED'],
+      [b.cookie, 'BLACK'],
+    ]) {
+      const response = await getReplay(matchId, cookie);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        mySide,
+        players: { RED: { name: 'Alice' }, BLACK: { name: 'Bob' } },
+      });
+    }
+    for (const cookie of [other.cookie, red.cookie]) {
+      await expectReplayError(await getReplay(matchId, cookie), 403, 'ACCESS_DENIED');
+    }
+    await expectReplayError(await getReplay(pvpMatchId, a.cookie), 403, 'ACCESS_DENIED');
+  });
 
   it('returns the same ordered PVP replay to both players and leaves the match unchanged', async () => {
     const before = await storedPvp();

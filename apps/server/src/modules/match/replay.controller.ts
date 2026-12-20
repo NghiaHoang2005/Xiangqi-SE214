@@ -15,7 +15,9 @@ import {
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
-import { GuestSessionService, readGuestSessionToken } from '../auth/guest-session.service';
+import { AccountTokens } from '../auth/account-tokens';
+import { matchViewer, playerNames, viewerSide } from './match-viewer';
+import { GuestSessionService } from '../auth/guest-session.service';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -24,6 +26,7 @@ export class ReplayController {
   constructor(
     private readonly db: PrismaService,
     private readonly sessions: GuestSessionService,
+    private readonly tokens: AccountTokens,
   ) {}
 
   @Get(':matchId/replay')
@@ -31,20 +34,18 @@ export class ReplayController {
     @Headers('cookie') cookies: string | undefined,
     @Param('matchId') matchId: string,
   ): Promise<ReplayView> {
-    const { guestId } = await this.sessions.require(readGuestSessionToken(cookies));
+    const viewer = await matchViewer(cookies, this.sessions, this.tokens);
     if (!UUID.test(matchId)) throw new DomainException(ErrorCode.NOT_FOUND);
     return this.db.$transaction(
       async (tx) => {
         const match = await tx.match.findUnique({
           where: { matchId },
           include: {
-            redGuest: { select: { nickname: true } },
-            blackGuest: { select: { nickname: true } },
+            ...playerNames,
           },
         });
         if (!match) throw new DomainException(ErrorCode.NOT_FOUND);
-        const mySide =
-          match.redGuestId === guestId ? 'RED' : match.blackGuestId === guestId ? 'BLACK' : null;
+        const mySide = viewerSide(viewer, match);
         if (!mySide) throw new DomainException(ErrorCode.ACCESS_DENIED);
         const cutoff = Date.now() - DATA_RETENTION_DAYS * 86_400_000;
         if (
@@ -86,7 +87,10 @@ export class ReplayController {
             kind: ai ? 'AI' : 'HUMAN',
             name: ai
               ? 'AI Master'
-              : ((side === 'RED' ? match.redGuest : match.blackGuest)?.nickname ?? null),
+              : ((side === 'RED'
+                  ? (match.redAccount ?? match.redGuest)
+                  : (match.blackAccount ?? match.blackGuest)
+                )?.nickname ?? null),
             rating: null,
             eloDelta: null,
             aiDifficulty: ai ? match.aiDifficulty : null,

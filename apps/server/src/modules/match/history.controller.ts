@@ -16,7 +16,9 @@ import {
 } from '@xiangqi/shared';
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
-import { GuestSessionService, readGuestSessionToken } from '../auth/guest-session.service';
+import { AccountTokens } from '../auth/account-tokens';
+import { matchViewer, playerNames, viewerSide, type MatchViewer } from './match-viewer';
+import { GuestSessionService } from '../auth/guest-session.service';
 
 const DAY_MS = 86_400_000;
 const ORDER = [
@@ -35,7 +37,10 @@ function integer(value: unknown, fallback: number, max: number, field: string): 
   return parsed;
 }
 
-function historyFilter(guestId: string, query: Record<string, unknown>): Prisma.MatchWhereInput {
+function historyFilter(
+  viewer: MatchViewer,
+  query: Record<string, unknown>,
+): Prisma.MatchWhereInput {
   const mode = HISTORY_MODE_FILTERS.find((entry) => entry === (query.mode ?? 'ALL'));
   if (!mode) validate('mode', HISTORY_MODE_FILTERS);
   const outcomes = ['ALL', ...HISTORY_OUTCOMES] as const;
@@ -62,17 +67,31 @@ function historyFilter(guestId: string, query: Record<string, unknown>): Prisma.
     ...(mode === 'ALL' ? {} : { mode }),
     OR: (['RED', 'BLACK'] as const).map((side): Prisma.MatchWhereInput => {
       const opponent = side === 'RED' ? 'BLACK' : 'RED';
-      const opponentName: Prisma.GuestSessionWhereInput = {
-        nickname: { contains: nickname, mode: 'insensitive' },
+      const opponentName = {
+        nickname: { contains: nickname, mode: 'insensitive' as const },
       };
-      const participant = side === 'RED' ? { redGuestId: guestId } : { blackGuestId: guestId };
+      const participants: Prisma.MatchWhereInput[] = [];
+      const { accountId, guestId } = viewer;
+      if (accountId)
+        participants.push({
+          mode: 'PVP_RANKED',
+          ...(side === 'RED' ? { redAccountId: accountId } : { blackAccountId: accountId }),
+        });
+      if (guestId)
+        participants.push({
+          mode: { not: 'PVP_RANKED' },
+          ...(side === 'RED' ? { redGuestId: guestId } : { blackGuestId: guestId }),
+        });
       const namedOpponent =
         side === 'RED' ? { blackGuest: opponentName } : { redGuest: opponentName };
-      const searchFilters: Prisma.MatchWhereInput[] = [namedOpponent];
+      const searchFilters: Prisma.MatchWhereInput[] = [
+        namedOpponent,
+        side === 'RED' ? { blackAccount: opponentName } : { redAccount: opponentName },
+      ];
       if ('ai master'.includes(search.toLowerCase())) searchFilters.push({ aiSide: opponent });
       if (code) searchFilters.push(code);
       return {
-        ...participant,
+        AND: [{ OR: participants }],
         ...(outcome === 'ALL'
           ? {}
           : { winner: outcome === 'DRAW' ? null : outcome === 'WIN' ? side : opponent }),
@@ -87,6 +106,7 @@ export class HistoryController {
   constructor(
     private readonly db: PrismaService,
     private readonly sessions: GuestSessionService,
+    private readonly tokens: AccountTokens,
   ) {}
 
   @Get()
@@ -94,10 +114,10 @@ export class HistoryController {
     @Headers('cookie') cookies: string | undefined,
     @Query() query: Record<string, unknown>,
   ): Promise<HistoryPage> {
-    const { guestId } = await this.sessions.require(readGuestSessionToken(cookies));
+    const viewer = await matchViewer(cookies, this.sessions, this.tokens);
     const pageSize = integer(query.pageSize, 10, HISTORY_PAGE_SIZE_MAX, 'pageSize');
     const page = integer(query.page, 1, Math.floor(2_147_483_647 / pageSize), 'page');
-    const where = historyFilter(guestId, query);
+    const where = historyFilter(viewer, query);
     const [total, matches] = await this.db.$transaction(
       [
         this.db.match.count({ where }),
@@ -107,8 +127,7 @@ export class HistoryController {
           skip: (page - 1) * pageSize,
           take: pageSize,
           include: {
-            redGuest: { select: { nickname: true } },
-            blackGuest: { select: { nickname: true } },
+            ...playerNames,
             _count: { select: { moves: true } },
           },
         }),
@@ -120,9 +139,12 @@ export class HistoryController {
       pageSize,
       total,
       items: matches.map((match) => {
-        const mySide = match.redGuestId === guestId ? 'RED' : 'BLACK';
+        const mySide = viewerSide(viewer, match)!;
         const ai = match.mode === 'PVE';
-        const name = mySide === 'RED' ? match.blackGuest?.nickname : match.redGuest?.nickname;
+        const name =
+          mySide === 'RED'
+            ? (match.blackAccount?.nickname ?? match.blackGuest?.nickname)
+            : (match.redAccount?.nickname ?? match.redGuest?.nickname);
         const endedAt = match.endedAt!;
         return {
           matchId: match.matchId,
@@ -154,22 +176,30 @@ export class HistoryController {
     @Headers('cookie') cookies: string | undefined,
     @Query('rangeDays') input: unknown,
   ): Promise<HistorySummary> {
-    const { guestId } = await this.sessions.require(readGuestSessionToken(cookies));
+    const viewer = await matchViewer(cookies, this.sessions, this.tokens);
     const rangeDays = HISTORY_RANGE_DAYS.find((days) => String(days) === (input ?? '30'));
     if (!rangeDays) validate('rangeDays', HISTORY_RANGE_DAYS);
     const cutoff = Date.now() - rangeDays * DAY_MS;
     const matches = await this.db.match.findMany({
-      where: historyFilter(guestId, { rangeDays: '30' }),
+      where: historyFilter(viewer, { rangeDays: '30' }),
       orderBy: ORDER,
-      select: { redGuestId: true, endedAt: true, winner: true },
+      select: {
+        mode: true,
+        redAccountId: true,
+        blackAccountId: true,
+        blackGuestId: true,
+        redGuestId: true,
+        endedAt: true,
+        winner: true,
+      },
     });
     const outcomes = (from: number, until: number) =>
       matches
         .filter(({ endedAt }) => endedAt!.getTime() >= from && endedAt!.getTime() < until)
-        .map(({ winner, redGuestId }) =>
-          winner === null
+        .map((match) =>
+          match.winner === null
             ? ('DRAW' as const)
-            : winner === (redGuestId === guestId ? 'RED' : 'BLACK')
+            : match.winner === viewerSide(viewer, match)
               ? ('WIN' as const)
               : ('LOSS' as const),
         );
@@ -199,13 +229,12 @@ export class HistoryController {
     @Headers('cookie') cookies: string | undefined,
     @Query() query: Record<string, unknown>,
   ): Promise<{ filename: string; pgn: string }> {
-    const { guestId } = await this.sessions.require(readGuestSessionToken(cookies));
+    const viewer = await matchViewer(cookies, this.sessions, this.tokens);
     const matches = await this.db.match.findMany({
-      where: historyFilter(guestId, query),
+      where: historyFilter(viewer, query),
       orderBy: ORDER,
       include: {
-        redGuest: { select: { nickname: true } },
-        blackGuest: { select: { nickname: true } },
+        ...playerNames,
         moves: { orderBy: { ply: 'asc' }, select: { fromSquare: true, toSquare: true, fen: true } },
       },
     });
@@ -215,8 +244,14 @@ export class HistoryController {
         matches.map((match) => ({
           event: matchCode(match.matchId),
           date: match.createdAt.toISOString(),
-          red: match.aiSide === 'RED' ? 'AI Master' : (match.redGuest?.nickname ?? 'Khách'),
-          black: match.aiSide === 'BLACK' ? 'AI Master' : (match.blackGuest?.nickname ?? 'Khách'),
+          red:
+            match.aiSide === 'RED'
+              ? 'AI Master'
+              : (match.redAccount?.nickname ?? match.redGuest?.nickname ?? 'Khách'),
+          black:
+            match.aiSide === 'BLACK'
+              ? 'AI Master'
+              : (match.blackAccount?.nickname ?? match.blackGuest?.nickname ?? 'Khách'),
           result: match.winner === 'RED' ? '1-0' : match.winner === 'BLACK' ? '0-1' : '1/2-1/2',
           moves: match.moves.map((move) => ({
             from: move.fromSquare as unknown as Square,
