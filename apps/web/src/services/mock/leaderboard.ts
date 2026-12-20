@@ -3,6 +3,7 @@ import {
   ErrorCode,
   LEADERBOARD_PAGE_SIZE_DEFAULT,
   LEADERBOARD_PAGE_SIZE_MAX,
+  LEADERBOARD_TOP_LIMIT,
   LEADERBOARD_TIER_FILTERS,
   tierForElo,
   type LeaderboardEntry,
@@ -370,6 +371,7 @@ export function createMockLeaderboardService(
 
       const needle = query.q?.trim().toLowerCase() ?? '';
       const filtered = ranked.filter((entry) => {
+        if (entry.rank > LEADERBOARD_TOP_LIMIT) return false;
         if (query.tier !== 'ALL' && entry.tier !== query.tier) return false;
         if (needle && !entry.nickname.toLowerCase().includes(needle)) return false;
         return true;

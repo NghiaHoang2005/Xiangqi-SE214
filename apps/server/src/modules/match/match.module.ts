@@ -1,5 +1,7 @@
-import { LeaderboardController } from './leaderboard.controller';
 import { Module } from '@nestjs/common';
+import { LeaderboardController } from './leaderboard.controller';
+import { LeaderboardRepository } from './leaderboard.repository';
+import { LeaderboardService } from './leaderboard.service';
 import { MatchRepository } from './match.repository';
 import { MatchService } from './match.service';
 import { ClockModule } from '../clock/clock.module';
@@ -12,7 +14,7 @@ import { AiModule } from '../ai/ai.module';
 @Module({
   imports: [ClockModule, AuthModule, AiModule],
   controllers: [LeaderboardController, HistoryController, ReplayController],
-  providers: [MatchRepository, MatchService],
+  providers: [MatchRepository, MatchService, LeaderboardRepository, LeaderboardService],
   exports: [MatchRepository, MatchService],
 })
 export class MatchModule {}
