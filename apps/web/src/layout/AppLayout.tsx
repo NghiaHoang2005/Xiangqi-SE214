@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { features } from '../features';
 import { paths } from '../routes';
 import { loadAccountService } from '../services/account';
 import { useAccountStore } from '../stores/account';
@@ -12,7 +13,7 @@ const NAV = [
   { to: paths.aiSetup, label: 'Chơi với máy' },
   { to: paths.ranked, label: 'Xếp hạng' },
   { to: paths.leaderboard, label: 'Bảng xếp hạng' },
-  { to: paths.profile, label: 'Hồ sơ Elo' },
+  ...(features.eloHistory ? [{ to: paths.profile, label: 'Hồ sơ Elo' }] : []),
   { to: paths.history, label: 'Lịch sử' },
   { to: paths.login, label: 'Đăng nhập' },
 ];
