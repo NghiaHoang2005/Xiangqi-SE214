@@ -27,7 +27,7 @@ case "${1:-}" in
     docker compose exec -T db sh -eu -c '
       export PGPASSWORD="$POSTGRES_PASSWORD"
       createdb --username "$POSTGRES_USER" --template template0 -- "$1"
-      exec pg_restore --username "$POSTGRES_USER" --dbname "$1" +        --exit-on-error --single-transaction --no-owner --no-acl
+      exec pg_restore --username "$POSTGRES_USER" --dbname "$1" --exit-on-error --single-transaction --no-owner --no-acl
     ' sh "$3" < "$2"
     printf 'Restored into %s\n' "$3"
     ;;
