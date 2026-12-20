@@ -69,7 +69,7 @@ export function HomePage() {
         {/* Badge tag */}
         <div className="home-badge">
           <span className="home-badge-dot" aria-hidden="true" />
-          <span>HỆ THỐNG ĐẤU KỲ CHUẨN QUỐC TẾ</span>
+          <span>Luật cờ tướng WXF</span>
         </div>
 
         {/* H1 — keep lowercase for router.test.tsx; CSS makes it uppercase */}
@@ -190,24 +190,6 @@ export function HomePage() {
                 </Button>
               </div>
             </form>
-          </div>
-
-          <div className="home-ticker">
-            <div className="home-ticker-item">
-              <span className="home-ticker-dot" aria-hidden="true" />
-              <span>1,482 kỳ thủ đang online</span>
-            </div>
-            <div className="home-ticker-item">
-              <img
-                src="/assets/icon-trophy.svg"
-                alt=""
-                aria-hidden="true"
-                className="home-ticker-trophy"
-                width="14"
-                height="14"
-              />
-              <span>Mùa giải 12 đang diễn ra</span>
-            </div>
           </div>
         </div>
       </section>
