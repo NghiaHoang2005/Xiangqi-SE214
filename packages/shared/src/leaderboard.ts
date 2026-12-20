@@ -19,6 +19,8 @@ export const LEADERBOARD_TIER_FILTERS = ['ALL', ...LEADERBOARD_TIERS] as const;
 
 export const LEADERBOARD_PAGE_SIZE_DEFAULT = 10;
 export const LEADERBOARD_PAGE_SIZE_MAX = 50;
+/** Only the global top N ranks are listed in `items`; `me` still carries the caller's real rank. */
+export const LEADERBOARD_TOP_LIMIT = 100;
 
 export type LeaderboardFormOutcome = 'WIN' | 'DRAW' | 'LOSS';
 
