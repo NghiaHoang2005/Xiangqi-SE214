@@ -16,7 +16,7 @@ import {
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { AccountTokens } from '../auth/account-tokens';
-import { matchViewer, playerNames, viewerSide } from './match-viewer';
+import { matchViewer, playerNames, playerRating, viewerSide } from './match-viewer';
 import { GuestSessionService } from '../auth/guest-session.service';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -42,6 +42,7 @@ export class ReplayController {
           where: { matchId },
           include: {
             ...playerNames,
+            ratingSettlement: true,
           },
         });
         if (!match) throw new DomainException(ErrorCode.NOT_FOUND);
@@ -91,8 +92,7 @@ export class ReplayController {
                   ? (match.redAccount ?? match.redGuest)
                   : (match.blackAccount ?? match.blackGuest)
                 )?.nickname ?? null),
-            rating: null,
-            eloDelta: null,
+            ...playerRating(match.ratingSettlement, side),
             aiDifficulty: ai ? match.aiDifficulty : null,
           };
         };

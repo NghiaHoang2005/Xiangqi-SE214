@@ -17,7 +17,13 @@ import {
 import { DomainException } from '../../common/domain.exception';
 import { PrismaService } from '../../database/prisma.service';
 import { AccountTokens } from '../auth/account-tokens';
-import { matchViewer, playerNames, viewerSide, type MatchViewer } from './match-viewer';
+import {
+  matchViewer,
+  playerNames,
+  playerRating,
+  viewerSide,
+  type MatchViewer,
+} from './match-viewer';
 import { GuestSessionService } from '../auth/guest-session.service';
 
 const DAY_MS = 86_400_000;
@@ -128,6 +134,7 @@ export class HistoryController {
           take: pageSize,
           include: {
             ...playerNames,
+            ratingSettlement: true,
             _count: { select: { moves: true } },
           },
         }),
@@ -155,13 +162,13 @@ export class HistoryController {
           opponent: {
             kind: ai ? 'AI' : 'HUMAN',
             name: ai ? 'AI Master' : (name ?? 'Khách'),
-            rating: null,
+            rating: playerRating(match.ratingSettlement, mySide === 'RED' ? 'BLACK' : 'RED').rating,
             aiDifficulty: ai ? match.aiDifficulty : null,
             aiApproxRating: null,
           },
           outcome: match.winner === null ? 'DRAW' : match.winner === mySide ? 'WIN' : 'LOSS',
           endReason: match.endReason!,
-          eloDelta: null,
+          eloDelta: playerRating(match.ratingSettlement, mySide).eloDelta,
           plies: match._count.moves,
           durationMs: Math.max(0, endedAt.getTime() - match.createdAt.getTime()),
           startedAt: match.createdAt.toISOString(),
