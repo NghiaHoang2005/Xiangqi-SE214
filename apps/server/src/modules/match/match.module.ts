@@ -1,3 +1,4 @@
+import { LeaderboardController } from './leaderboard.controller';
 import { Module } from '@nestjs/common';
 import { MatchRepository } from './match.repository';
 import { MatchService } from './match.service';
@@ -10,7 +11,7 @@ import { AiModule } from '../ai/ai.module';
 /** Match lifecycle: SubmitMove validation and commit, sync, result (US-20..US-22, US-25). */
 @Module({
   imports: [ClockModule, AuthModule, AiModule],
-  controllers: [HistoryController, ReplayController],
+  controllers: [LeaderboardController, HistoryController, ReplayController],
   providers: [MatchRepository, MatchService],
   exports: [MatchRepository, MatchService],
 })
