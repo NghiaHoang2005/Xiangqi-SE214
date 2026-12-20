@@ -88,4 +88,25 @@ describe.skipIf(!hasTestDb)('Public leaderboard (PostgreSQL)', () => {
     expect((await list({}, ids.NeverRanked)).me).toBeNull();
     expect((await list({}, '00000000-0000-4000-8000-000000000000')).me).toBeNull();
   });
+
+  it('lists only the global top 100 but keeps the real rank in `me`', async () => {
+    await db.account.createMany({
+      data: Array.from({ length: 105 }, (_, i) => ({
+        nickname: `Bulk${i}`,
+        elo: 2000 - i,
+        rankedWins: 1,
+        emailNormalized: `bulk${i}@private.test`,
+        passwordHash: 'secret',
+      })),
+    });
+    const last = await db.account.findFirstOrThrow({ where: { nickname: 'Bulk104' } });
+    const top = await list({ page: '2', pageSize: '50' }, last.accountId);
+    expect(top.total).toBe(100);
+    expect(top.items.at(-1)?.rank).toBe(100);
+    expect(top.me).toMatchObject({ rank: 105, nickname: 'Bulk104' });
+    expect((await list({ page: '3', pageSize: '50' })).items).toEqual([]);
+    // Filters apply within the top 100: everyone at 1600 Elo or below now ranks past 100.
+    expect(await list({ tier: 'INTERMEDIATE' })).toMatchObject({ items: [], total: 0 });
+    expect((await list({ q: 'bulk10' })).items.map(({ nickname }) => nickname)).toEqual(['Bulk10']);
+  });
 });

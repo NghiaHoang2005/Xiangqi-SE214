@@ -15,6 +15,8 @@ export interface LeaderboardSlice {
   /** Elo range of the tier filter: minElo <= elo < maxElo. */
   minElo: number;
   maxElo: number;
+  /** Only global ranks up to this are listed (podium and `me` ignore it). */
+  topLimit: number;
   /** Case-insensitive nickname substring; '' matches everyone. */
   search: string;
   limit: number;
@@ -44,7 +46,7 @@ export class LeaderboardRepository {
         FROM account
         WHERE ranked_wins + ranked_draws + ranked_losses > 0
       ), filtered AS (
-        SELECT * FROM ranked WHERE elo >= ${s.minElo} AND elo < ${s.maxElo}
+        SELECT * FROM ranked WHERE rank <= ${s.topLimit} AND elo >= ${s.minElo} AND elo < ${s.maxElo}
           AND (${s.search} = '' OR strpos(lower(nickname), lower(${s.search})) > 0)
       ), selected AS (
         SELECT p.*, 'items' AS bucket FROM (

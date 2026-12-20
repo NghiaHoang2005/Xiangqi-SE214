@@ -44,9 +44,11 @@ Response `200` (`LeaderboardPageResponse`):
 }
 ```
 
+- `items` / `total`: only the global top 100 (`LEADERBOARD_TOP_LIMIT`) are listed. `tier` and `q`
+  filter within that top 100, so `total` is at most 100; a `page` past the end returns no items.
 - `podium`: up to the global top 3 entries (always unfiltered so the podium stays stable while
   paging/filtering the table).
-- `me`: the signed-in account's `LeaderboardEntry`, or `null` when signed out or when the account
+- `me`: the signed-in account's `LeaderboardEntry` with its real global rank (even beyond 100), or `null` when signed out or when the account
   has no settled ranked match yet. Only accounts with at least one ranked match are ranked.
 - Errors: `400 VALIDATION_FAILED` with `details { field, allowed }` for an unknown `tier` or invalid
   paging parameters.

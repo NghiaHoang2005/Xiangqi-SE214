@@ -4,6 +4,7 @@ import {
   LEADERBOARD_PAGE_SIZE_DEFAULT,
   LEADERBOARD_PAGE_SIZE_MAX,
   LEADERBOARD_TIER_FILTERS,
+  LEADERBOARD_TOP_LIMIT,
   tierForElo,
   type LeaderboardEntry,
   type LeaderboardPageResponse,
@@ -77,6 +78,7 @@ export class LeaderboardService {
     const { total, rows } = await this.repository.slice({
       minElo,
       maxElo,
+      topLimit: LEADERBOARD_TOP_LIMIT,
       search: query.q ?? '',
       limit: query.pageSize,
       offset: (query.page - 1) * query.pageSize,
