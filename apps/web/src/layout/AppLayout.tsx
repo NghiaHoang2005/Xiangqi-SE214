@@ -20,6 +20,9 @@ const NAV = [
 
 /** Shell for every screen: header with navigation and connection state, then the page. */
 export function AppLayout() {
+  const account = useAccountStore((s) => s.account);
+  const navItems = account ? NAV.filter((item) => item.to !== paths.login) : NAV;
+
   // UC-01: every screen needs a guest session; the socket connects once it exists.
   useEffect(() => {
     void ensureSession();
@@ -48,7 +51,7 @@ export function AppLayout() {
     <div className="app">
       <header className="app-header">
         <nav aria-label="Điều hướng chính">
-          {NAV.map((item) => (
+          {navItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}>
               {item.label}
             </NavLink>

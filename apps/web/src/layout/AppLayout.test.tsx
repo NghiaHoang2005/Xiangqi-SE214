@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { AccountView } from '@xiangqi/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -115,5 +115,14 @@ describe('account bootstrap store and component guards', () => {
     });
     expect(useAccountStore.getState().account).toEqual(newer);
     expect(await service.me()).toEqual(newer);
+  });
+
+  it('shows the login link when signed out and hides it when signed in', async () => {
+    mount();
+    await waitFor(() => expect(me).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('link', { name: 'Đăng nhập' })).toBeTruthy();
+
+    await act(async () => resolve(restored));
+    expect(screen.queryByRole('link', { name: 'Đăng nhập' })).toBeNull();
   });
 });
