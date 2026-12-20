@@ -46,7 +46,8 @@ Response `200` (`LeaderboardPageResponse`):
 
 - `podium`: up to the global top 3 entries (always unfiltered so the podium stays stable while
   paging/filtering the table).
-- `me`: the signed-in account's `LeaderboardEntry`, or `null` when signed out.
+- `me`: the signed-in account's `LeaderboardEntry`, or `null` when signed out or when the account
+  has no settled ranked match yet. Only accounts with at least one ranked match are ranked.
 - Errors: `400 VALIDATION_FAILED` with `details { field, allowed }` for an unknown `tier` or invalid
   paging parameters.
 
