@@ -1,4 +1,5 @@
 import {
+  ROOM_IDLE_TTL_MS,
   SIDES,
   type ConnectionState,
   type RoomView,
@@ -44,6 +45,7 @@ const SEAT_CONNECTION: Record<
 };
 
 const EXPIRY_POLL_MS = 30_000;
+const ROOM_IDLE_TTL_MINUTES = ROOM_IDLE_TTL_MS / 60_000;
 const COPY_FEEDBACK_MS = 2500;
 
 function buildInviteUrl(roomId: string): string {
@@ -55,7 +57,8 @@ function buildInviteUrl(roomId: string): string {
 function remainingMinutesUntil(expiresAt: string, nowMs: number): number | null {
   const targetMs = Date.parse(expiresAt);
   if (Number.isNaN(targetMs)) return null;
-  return Math.max(0, Math.ceil((targetMs - nowMs) / 60_000));
+  // nowMs is sampled before the room was created, so the raw value can exceed the TTL.
+  return Math.min(ROOM_IDLE_TTL_MINUTES, Math.max(0, Math.ceil((targetMs - nowMs) / 60_000)));
 }
 
 async function writeClipboard(value: string): Promise<boolean> {
@@ -359,8 +362,8 @@ export function WaitingRoom({
               <strong>Hạn phòng chờ: 30 phút</strong>
               <p className="waiting-expiry-desc">
                 {remainingMinutes !== null && remainingMinutes > 0
-                  ? `Phòng ở trạng thái chờ (WAITING) sẽ tự động đóng sau 30 phút không hoạt động (còn khoảng ${remainingMinutes} phút).`
-                  : 'Phòng ở trạng thái chờ (WAITING) đã hết hạn 30 phút không hoạt động.'}
+                  ? `Phòng chờ sẽ tự động đóng sau 30 phút không hoạt động (còn khoảng ${remainingMinutes} phút).`
+                  : 'Phòng chờ đã hết hạn sau 30 phút không hoạt động.'}
               </p>
             </div>
           </div>
