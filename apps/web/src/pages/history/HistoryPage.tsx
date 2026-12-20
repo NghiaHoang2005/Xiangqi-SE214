@@ -17,6 +17,7 @@ import { paths } from '../../routes';
 import { loadHistoryService } from '../../services/history';
 import { withSession } from '../../session/bootstrap';
 import { useConnectionStore } from '../../stores/connection';
+import { useAccountStore } from '../../stores/account';
 import { useSessionStore } from '../../stores/session';
 import {
   IconArrow,
@@ -204,6 +205,7 @@ const LIST_FALLBACK: ErrorView = {
 /** US-35 / UC-11 (FR-23): the guest's finished matches of the last 7 or 30 days. */
 export function HistoryPage() {
   const navigate = useNavigate();
+  const accountElo = useAccountStore((s) => s.account?.elo);
   const sessionReady = useSessionStore((s) => s.status === 'ready');
   const connected = useConnectionStore((s) => s.status === 'connected');
 
@@ -216,6 +218,7 @@ export function HistoryPage() {
   const [mobilePages, setMobilePages] = useState(1);
 
   const [summary, setSummary] = useState<HistorySummary | null>(null);
+  const currentElo = accountElo ?? summary?.rating?.elo;
   // Pages already fetched for the current filters, so going back is free.
   const [pages, setPages] = useState<Record<number, HistoryItem[]>>({});
   const [total, setTotal] = useState<number | null>(null);
@@ -470,7 +473,7 @@ export function HistoryPage() {
               <span className="is-mobile">Hệ số Elo</span>
             </span>
             <span className="history-stat-value is-accent">
-              {summary?.rating ? nf.format(summary.rating.elo) : '—'}
+              {currentElo !== undefined ? nf.format(currentElo) : '—'}
             </span>
             <span className="history-stat-icon is-gold" aria-hidden="true">
               <span className="is-desktop">
@@ -487,9 +490,9 @@ export function HistoryPage() {
                 <>
                   Cao nhất: <strong>{nf.format(summary.rating.peak)}</strong>
                 </>
-              ) : (
+              ) : accountElo === undefined ? (
                 'Chưa có Elo'
-              )}
+              ) : null}
             </span>
           </div>
           <div className="history-stat-foot">
@@ -500,6 +503,8 @@ export function HistoryPage() {
                 </span>
                 <span>{signed(summary.rating.weeklyDelta)} Elo tuần này</span>
               </>
+            ) : accountElo !== undefined ? (
+              <span>Điểm xếp hạng của bạn</span>
             ) : (
               <>
                 <span>Chỉ tài khoản có Elo</span>

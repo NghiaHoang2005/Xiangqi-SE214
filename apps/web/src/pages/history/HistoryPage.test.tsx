@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryItem, HistoryQuery, HistorySummary } from '@xiangqi/shared';
 import { ApiRequestError } from '../../lib/errors';
 import { setHistoryServiceForTests, type HistoryService } from '../../services/history';
+import { useAccountStore } from '../../stores/account';
 import { useSessionStore } from '../../stores/session';
 import { HistoryPage } from './HistoryPage';
 
@@ -81,11 +82,22 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useAccountStore.setState({ account: null });
   setHistoryServiceForTests(null);
   vi.useRealTimers();
 });
 
 describe('HistoryPage (US-35)', () => {
+  it('uses the signed-in account Elo when ranked summary details are unavailable', async () => {
+    const service = fakeService();
+    vi.mocked(service.summary).mockResolvedValue({ ...SUMMARY, rating: null });
+    useAccountStore.setState({ account: { accountId: 'a', email: 'a@example.test', elo: 1231 } });
+    renderPage();
+    await within(table()).findByText('Player1');
+    expect(screen.getByText('1,231')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Đăng nhập' })).toBeNull();
+    expect(screen.queryByText('Chưa có Elo')).toBeNull();
+  });
   it('shows mode, time, result, opponent and side for each match (AC)', async () => {
     fakeService();
     renderPage();
