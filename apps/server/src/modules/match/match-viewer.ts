@@ -1,4 +1,4 @@
-import type { Match } from '@prisma/client';
+import type { Match, RatingSettlement } from '@prisma/client';
 import { ACCESS_COOKIE, accountCookie, type AccountTokens } from '../auth/account-tokens';
 import { readGuestSessionToken, type GuestSessionService } from '../auth/guest-session.service';
 
@@ -36,3 +36,11 @@ export const playerNames = {
   redAccount: { select: { nickname: true } },
   blackAccount: { select: { nickname: true } },
 } as const;
+
+/** Use the recorded Elo at match time, including for accounts that have since played again. */
+export function playerRating(settlement: RatingSettlement | null, side: 'RED' | 'BLACK') {
+  if (!settlement) return { rating: null, eloDelta: null };
+  const rating = side === 'RED' ? settlement.redBefore : settlement.blackBefore;
+  const after = side === 'RED' ? settlement.redAfter : settlement.blackAfter;
+  return { rating, eloDelta: after - rating };
+}

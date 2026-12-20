@@ -234,6 +234,19 @@ describe.skipIf(!hasTestDb)('SCRUM-197 match replay (API E2E)', () => {
       blackAccountId: b.accountId,
       winner: 'BLACK',
     });
+    await db.ratingSettlement.create({
+      data: {
+        matchId,
+        redAccountId: a.accountId,
+        blackAccountId: b.accountId,
+        redBefore: 1300,
+        redAfter: 1282,
+        blackBefore: 1200,
+        blackAfter: 1218,
+        winner: 'BLACK',
+        settledAt: new Date(),
+      },
+    });
     const history = async (cookie: string, path = '') => {
       const response = await fetch(baseUrl + '/api/history' + path, { headers: { cookie } });
       expect(response.status).toBe(200);
@@ -241,7 +254,15 @@ describe.skipIf(!hasTestDb)('SCRUM-197 match replay (API E2E)', () => {
     };
     expect(await history(b.cookie, '?mode=PVP_RANKED&outcome=WIN&q=alice')).toMatchObject({
       total: 1,
-      items: [{ matchId, mySide: 'BLACK', outcome: 'WIN', opponent: { name: 'Alice' } }],
+      items: [
+        {
+          matchId,
+          mySide: 'BLACK',
+          outcome: 'WIN',
+          opponent: { name: 'Alice', rating: 1300 },
+          eloDelta: 18,
+        },
+      ],
     });
     expect(await history(a.cookie, '/summary')).toMatchObject({ total: 1, losses: 1 });
     expect((await history(a.cookie, '/export')).pgn).toContain('Bob');
@@ -256,7 +277,10 @@ describe.skipIf(!hasTestDb)('SCRUM-197 match replay (API E2E)', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({
         mySide,
-        players: { RED: { name: 'Alice' }, BLACK: { name: 'Bob' } },
+        players: {
+          RED: { name: 'Alice', rating: 1300, eloDelta: -18 },
+          BLACK: { name: 'Bob', rating: 1200, eloDelta: 18 },
+        },
       });
     }
     for (const cookie of [other.cookie, red.cookie]) {
