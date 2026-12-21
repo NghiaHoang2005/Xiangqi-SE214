@@ -11,6 +11,7 @@ import {
 } from '@xiangqi/shared';
 import { Button } from '../../components/ui';
 import { errorView, type ErrorView } from '../../lib/errorMessages';
+import { features } from '../../features';
 import { paths } from '../../routes';
 import { loadLeaderboardService } from '../../services/leaderboard';
 import { useAccountStore } from '../../stores/account';
@@ -275,14 +276,16 @@ export function LeaderboardPage() {
           )}
         </div>
 
-        <nav className="lb-view-tabs" aria-label="Chuyển giữa bảng xếp hạng và hồ sơ Elo">
-          <span className="lb-view-tab is-active" aria-current="page">
-            <IconTrophy size={16} /> Bảng xếp hạng toàn quốc
-          </span>
-          <Link to="/profile" className="lb-view-tab">
-            <IconUser size={16} /> Hồ sơ cá nhân &amp; Lịch sử Elo
-          </Link>
-        </nav>
+        {features.eloHistory && (
+          <nav className="lb-view-tabs" aria-label="Chuyển giữa bảng xếp hạng và hồ sơ Elo">
+            <span className="lb-view-tab is-active" aria-current="page">
+              <IconTrophy size={16} /> Bảng xếp hạng toàn quốc
+            </span>
+            <Link to={paths.profile} className="lb-view-tab">
+              <IconUser size={16} /> Hồ sơ cá nhân &amp; Lịch sử Elo
+            </Link>
+          </nav>
+        )}
       </header>
 
       {error && data && (
@@ -329,9 +332,11 @@ export function LeaderboardPage() {
                 {nf.format(data.me.matchesPlayed)} ván ({percent(data.me.winRate)})
               </strong>
             </div>
-            <Link to="/profile" className="lb-me-link">
-              Xem chi tiết
-            </Link>
+            {features.eloHistory && (
+              <Link to={paths.profile} className="lb-me-link">
+                Xem chi tiết
+              </Link>
+            )}
           </div>
         </section>
       ) : (
@@ -482,10 +487,10 @@ export function LeaderboardPage() {
                             </span>
                             <div>
                               <span className="lb-player-name">{entry.nickname}</span>
-                              {isMe && (
+                              {isMe && features.eloHistory && (
                                 <>
                                   {' '}
-                                  <Link to="/profile" className="lb-row-action">
+                                  <Link to={paths.profile} className="lb-row-action">
                                     (Hồ sơ của bạn)
                                   </Link>
                                 </>

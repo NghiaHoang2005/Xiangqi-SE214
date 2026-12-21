@@ -80,9 +80,7 @@ describe('LeaderboardPage (US-44 / SCRUM-218)', () => {
     const meBanner = screen.getByLabelText('Vị trí của bạn');
     expect(within(meBanner).getByText('MinhAnh')).toBeTruthy();
     expect(within(meBanner).getByText('#42')).toBeTruthy();
-    expect(within(meBanner).getByRole('link', { name: 'Xem chi tiết' }).getAttribute('href')).toBe(
-      '/profile',
-    );
+    expect(document.querySelector('a[href="/profile"]')).toBeNull();
   });
 
   it('paginates and caches previously fetched pages', async () => {
